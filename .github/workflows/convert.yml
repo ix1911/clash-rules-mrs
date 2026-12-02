@@ -1,0 +1,2657 @@
+name: Convert Loyalsoldier Rules to MRS
+
+on:
+  schedule:
+    # 每小时第 15 分钟触发 1 次轻量心跳（每天 24 次，避开整点 :00/:30 高峰）；
+    # 实际检查间隔与起始时间由下方参数控制，未到计划槽位会在几秒内直接跳过；
+    # 若某次执行失败，将按退避策略（默认 1h -> 2h -> 4h，上限 3 次）在后续 :15 心跳自动重试
+    - cron: "15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mihomo_version:
+        description: "指定 mihomo 版本标签（默认 latest，异常回滚时可填如 v1.19.10）"
+        type: string
+        default: "latest"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: convert-mrs
+  cancel-in-progress: false
+
+# ==============================================================================
+# 参数配置区（可直接修改此处，或在仓库 Settings -> Secrets and variables -> Actions -> Variables 中设置同名变量覆盖）
+# 默认在 10:15 (UTC+8，即 UTC 02:15) 检查：此时三大上游已完成当日构建，且处于 GitHub Actions 全球最空闲时段
+# 示例：每 8 小时检查一次、起始时间 01:00 (UTC+8) -> 理论槽位 01:00/09:00/17:00，将在 01:15/09:15/17:15 自动触发
+# ==============================================================================
+env:
+  CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}   # 检查周期（小时，范围 1~720，默认 24）
+  START_TIME: ${{ vars.START_TIME || '10:15' }}                    # 起始时间（HH:MM，按下方时区，默认 10:15）
+  TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / UTC+8）
+  MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3）
+  RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
+  HEARTBEAT_MINUTE: '15'                                               # 需与上方 cron 分钟数一致
+  RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称
+  DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}   # 默认 mihomo 版本
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 1. Init sources config
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          cat <<'SOURCES_JSON_EOF' > work/sources.json
+          [
+            {
+              "id": "clash-rules",
+              "tag": "clash-rules",
+              "title": "Loyalsoldier/clash-rules (MRS)",
+              "is_latest": true,
+              "name": "Loyalsoldier/clash-rules",
+              "upstream_repo": "Loyalsoldier/clash-rules",
+              "upstream_branch": "release",
+              "repo_url": "https://github.com/Loyalsoldier/clash-rules",
+              "sample_mrs": "direct.mrs",
+              "description": "规则来源于 Loyalsoldier/clash-rules（上游每天北京时间 06:30 自动构建），转换为 .mrs 二进制规则集后适用于 Mihomo（Clash.Meta）内核及各 GUI 客户端（clash-verge-rev、clash-party、clashmi、Clash Meta for Android、OpenClash 等）。",
+              "rules": [
+                {
+                  "out": "direct",
+                  "src_name": "direct.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "直连域名列表"
+                },
+                {
+                  "out": "proxy",
+                  "src_name": "proxy.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "代理域名列表"
+                },
+                {
+                  "out": "reject",
+                  "src_name": "reject.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/reject.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "广告域名列表"
+                },
+                {
+                  "out": "private",
+                  "src_name": "private.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/private.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "私有网络专用域名列表"
+                },
+                {
+                  "out": "apple",
+                  "src_name": "apple.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/apple.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "Apple 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "icloud",
+                  "src_name": "icloud.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/icloud.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "iCloud 域名列表"
+                },
+                {
+                  "out": "google",
+                  "src_name": "google.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/google.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "[慎用] Google 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "gfw",
+                  "src_name": "gfw.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/gfw.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "GFWList 域名列表"
+                },
+                {
+                  "out": "tld-not-cn",
+                  "src_name": "tld-not-cn.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/tld-not-cn.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "非中国大陆使用的顶级域名列表"
+                },
+                {
+                  "out": "telegramcidr",
+                  "src_name": "telegramcidr.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/telegramcidr.txt",
+                  "behavior": "ipcidr",
+                  "mode": "clash_yaml",
+                  "desc": "Telegram 使用的 IP 地址列表"
+                },
+                {
+                  "out": "lancidr",
+                  "src_name": "lancidr.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/lancidr.txt",
+                  "behavior": "ipcidr",
+                  "mode": "clash_yaml",
+                  "desc": "局域网 IP 及保留 IP 地址列表"
+                },
+                {
+                  "out": "cncidr",
+                  "src_name": "cncidr.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/cncidr.txt",
+                  "behavior": "ipcidr",
+                  "mode": "clash_yaml",
+                  "desc": "中国大陆 IP 地址列表"
+                }
+              ],
+              "extras": [
+                {
+                  "name": "applications.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/applications.txt",
+                  "note": "需要直连的常见软件列表（`classical` 进程规则，MRS 格式不支持，请直接引用上游原文件并设置 `behavior: classical`）"
+                }
+              ]
+            },
+            {
+              "id": "v2ray-rules-dat",
+              "tag": "v2ray-rules-dat",
+              "title": "Loyalsoldier/v2ray-rules-dat (MRS)",
+              "is_latest": false,
+              "name": "Loyalsoldier/v2ray-rules-dat",
+              "upstream_repo": "Loyalsoldier/v2ray-rules-dat",
+              "upstream_branch": "release",
+              "repo_url": "https://github.com/Loyalsoldier/v2ray-rules-dat",
+              "sample_mrs": "direct-list.mrs",
+              "description": "规则来源于 Loyalsoldier/v2ray-rules-dat（上游每天北京时间 06:00 自动构建）。转换为 .mrs 时已自动将裸域名与 `domain:` 规范为 `+.` 后缀匹配、`full:` 转为精确匹配、自动完成 IDN Punycode 转码，并过滤 MRS 不支持的 `regexp:` / `keyword:` / `include:` 条目。",
+              "rules": [
+                {
+                  "out": "direct-list",
+                  "src_name": "direct-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/direct-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "直连域名列表"
+                },
+                {
+                  "out": "proxy-list",
+                  "src_name": "proxy-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/proxy-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "代理域名列表"
+                },
+                {
+                  "out": "reject-list",
+                  "src_name": "reject-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/reject-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "广告域名列表"
+                },
+                {
+                  "out": "china-list",
+                  "src_name": "china-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/china-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "@felixonmars/dnsmasq-china-list 中国大陆可直连域名列表"
+                },
+                {
+                  "out": "apple-cn",
+                  "src_name": "apple-cn.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/apple-cn.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Apple 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "google-cn",
+                  "src_name": "google-cn.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/google-cn.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Google 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "gfw",
+                  "src_name": "gfw.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/gfw.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "GFWList 域名列表"
+                },
+                {
+                  "out": "win-spy",
+                  "src_name": "win-spy.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-spy.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Windows 操作系统使用的隐私跟踪域名列表"
+                },
+                {
+                  "out": "win-update",
+                  "src_name": "win-update.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-update.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Windows 操作系统使用的系统升级域名列表"
+                },
+                {
+                  "out": "win-extra",
+                  "src_name": "win-extra.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-extra.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Windows 操作系统使用的附加隐私跟踪域名列表"
+                }
+              ],
+              "extras": [
+                {
+                  "name": "geoip.dat",
+                  "url": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+                  "note": "GeoIP 数据库原文件（二进制 `.dat`，直接引用上游地址即可）"
+                },
+                {
+                  "name": "geosite.dat",
+                  "url": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
+                  "note": "GeoSite 数据库原文件（二进制 `.dat`，直接引用上游地址即可）"
+                }
+              ]
+            },
+            {
+              "id": "cn-blocked-domain",
+              "tag": "cn-blocked-domain",
+              "title": "Loyalsoldier/cn-blocked-domain (MRS)",
+              "is_latest": false,
+              "name": "Loyalsoldier/cn-blocked-domain",
+              "upstream_repo": "Loyalsoldier/cn-blocked-domain",
+              "upstream_branch": "release",
+              "repo_url": "https://github.com/Loyalsoldier/cn-blocked-domain",
+              "sample_mrs": "domains.mrs",
+              "description": "规则来源于 Loyalsoldier/cn-blocked-domain，通过 GreatFire Analyzer 的 JSON API（https://en.greatfire.org/api/tags?status=blocked）获取在中国大陆被屏蔽的域名和 IP 地址，并进行校验、去重与聚合。",
+              "rules": [
+                {
+                  "out": "domains",
+                  "src_name": "domains.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/domains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "中国大陆被屏蔽域名列表"
+                },
+                {
+                  "out": "ip",
+                  "src_name": "ip.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/ip.txt",
+                  "behavior": "ipcidr",
+                  "mode": "plain_ip",
+                  "desc": "中国大陆被屏蔽 IP 地址列表",
+                  "allow_empty": true
+                },
+                {
+                  "out": "deduplicated-domains",
+                  "src_name": "deduplicated-domains.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/deduplicated-domains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "因父域名已存在而被移除的子域名",
+                  "allow_empty": true
+                }
+              ],
+              "extras": []
+            }
+          ]
+          SOURCES_JSON_EOF
+
+      - name: 2. Init modular pipeline engine
+        run: |
+          set -euo pipefail
+          cat <<'ENGINE_PY_EOF' > work/engine.py
+          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v14).
+
+          Subcommands:
+            schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
+                              retry backoff & max-retry cap, and per-source pending retry targeting
+            upstream        - Fault-isolated check of upstream commits, .txt blob SHAs, Release checksums,
+                              and orphan branch integrity
+            mihomo          - Resolve & download mihomo binary with strict semver asset matching
+            convert         - Fault-isolated parallel download (commit-SHA pinned to bypass raw CDN cache),
+                              preprocess, mihomo convert & verify
+            render          - Merge per-source state, compute backoff retry schedules for any failed source,
+                              and render Release Notes + orphan branch README
+            publish         - Transactionally sync Releases & zero-clone Git Data API / orphan branch push
+            report-failure  - Global fallback on catastrophic errors (schedule/mihomo/render/publish):
+                              persists backoff retry_state into state.json & marks affected Release pages
+            verify          - Final gate: exits non-zero if any source failed so GitHub Actions alerts the owner
+          """
+
+          from __future__ import annotations
+
+          import base64
+          import concurrent.futures
+          import datetime
+          import gzip
+          import hashlib
+          import http.client
+          import ipaddress
+          import json
+          import math
+          import os
+          import pathlib
+          import re
+          import shutil
+          import stat
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          from typing import Any
+
+          WORK_DIR = pathlib.Path("work")
+          RAW_DIR = WORK_DIR / "raw"
+          CLEAN_DIR = WORK_DIR / "clean"
+          OUT_DIR = WORK_DIR / "out"
+          SOURCES_FILE = WORK_DIR / "sources.json"
+          ERROR_FILE = WORK_DIR / "error_info.json"
+          PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
+
+          API_BASE = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+          EARLY_GRACE_SECONDS = 120   # Allow up to 2 minutes early cron firing to hit the exact slot
+          HEARTBEAT_MINUTE = int(os.environ.get("HEARTBEAT_MINUTE", "15").strip() or "15")
+
+          FAILURE_BANNER_START = "<!-- MRS-FAILURE-BANNER-START -->"
+          FAILURE_BANNER_END = "<!-- MRS-FAILURE-BANNER-END -->"
+          FAILURE_BANNER_RE = re.compile(
+              rf"{re.escape(FAILURE_BANNER_START)}.*?{re.escape(FAILURE_BANNER_END)}\s*",
+              re.DOTALL,
+          )
+
+          TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+          VERSION_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+          MIHOMO_COMPAT_RE = re.compile(r"^mihomo-linux-amd64-compatible-v\d+\.\d+.*\.gz$")
+          MIHOMO_STD_RE = re.compile(r"^mihomo-linux-amd64-v\d+\.\d+.*\.gz$")
+          LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
+          ASCII_DOMAIN_RE = re.compile(
+              r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$"
+          )
+          IPV4_LIKE_RE = re.compile(r"^\d+(?:\.\d+){3}$")
+          CLASH_ITEM_RE = re.compile(r"^\s*-\s+\S+")
+          BRACKET_IP_RE = re.compile(r"^\[([^\]]+)\](?::\d+)?$")
+
+          REQUIRED_PREV_FIELDS = (
+              "version_updated_at_utc",
+              "mihomo_version",
+              "checksums_sha256",
+              "rules",
+          )
+
+          STAGE_LABELS = {
+              "schedule": "调度门控检查",
+              "upstream": "上游提交与资产校验",
+              "mihomo": "下载 Mihomo 内核",
+              "convert": "上游规则下载与 MRS 转换",
+              "render": "渲染发布页文档",
+              "publish": "同步 GitHub Releases / 分支",
+          }
+
+
+          # ==============================================================================
+          # Shared Utilities
+          # ==============================================================================
+          def parse_tz_offset(raw: str) -> float:
+              cleaned = raw.strip().upper()
+              if cleaned.startswith("UTC"):
+                  cleaned = cleaned[3:].strip()
+              try:
+                  offset = float(cleaned)
+              except ValueError as exc:
+                  raise ValueError(f"Invalid TIMEZONE_OFFSET '{raw}', expected number like 8, +8, -5") from exc
+              if not (-12.0 <= offset <= 14.0):
+                  raise ValueError(f"TIMEZONE_OFFSET must be between -12 and +14, got: {offset}")
+              return offset
+
+
+          def parse_max_retries(raw: str) -> int:
+              try:
+                  val = int(raw.strip())
+              except ValueError as exc:
+                  raise ValueError(f"Invalid MAX_RETRIES_PER_SLOT '{raw}', expected integer 0..10") from exc
+              if not (0 <= val <= 10):
+                  raise ValueError(f"MAX_RETRIES_PER_SLOT must be between 0 and 10, got: {val}")
+              return val
+
+
+          def parse_backoff_hours(raw: str) -> list[int]:
+              parts = [p.strip() for p in raw.split(",") if p.strip()]
+              if not parts:
+                  return [1, 2, 4]
+              result = []
+              for p in parts:
+                  try:
+                      h = int(p)
+                  except ValueError as exc:
+                      raise ValueError(f"Invalid RETRY_BACKOFF_HOURS item '{p}', expected positive integer hours") from exc
+                  if not (1 <= h <= 24):
+                      raise ValueError(f"RETRY_BACKOFF_HOURS values must be in 1..24, got: {h}")
+                  result.append(h)
+              return result
+
+
+          def tz_from_offset(offset_hours: float) -> datetime.timezone:
+              return datetime.timezone(datetime.timedelta(hours=offset_hours))
+
+
+          def format_tz_label(offset_hours: float) -> str:
+              sign = "+" if offset_hours >= 0 else "-"
+              abs_h = abs(offset_hours)
+              if abs_h.is_integer():
+                  return f"UTC{sign}{int(abs_h)}"
+              hours = int(abs_h)
+              mins = int(round((abs_h - hours) * 60))
+              return f"UTC{sign}{hours}:{mins:02d}"
+
+
+          def format_dt_pair(dt_utc: datetime.datetime, offset_hours: float) -> tuple[str, str, str]:
+              if dt_utc.tzinfo is None:
+                  dt_utc = dt_utc.replace(tzinfo=datetime.timezone.utc)
+              else:
+                  dt_utc = dt_utc.astimezone(datetime.timezone.utc)
+              tz_local = tz_from_offset(offset_hours)
+              tz_label = format_tz_label(offset_hours)
+              dt_local = dt_utc.astimezone(tz_local)
+              iso_utc = dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+              local_str = f"{dt_local:%Y-%m-%d %H:%M} ({tz_label})"
+              dual_str = f"{local_str} / {dt_utc:%Y-%m-%d %H:%M} UTC"
+              return iso_utc, local_str, dual_str
+
+
+          def parse_iso_dt(value: str | None) -> datetime.datetime | None:
+              if not value:
+                  return None
+              s = value.strip()
+              if s.endswith("Z"):
+                  s = s[:-1] + "+00:00"
+              try:
+                  dt = datetime.datetime.fromisoformat(s)
+              except ValueError:
+                  return None
+              if dt.tzinfo is None:
+                  dt = dt.replace(tzinfo=datetime.timezone.utc)
+              return dt
+
+
+          def get_now_utc() -> datetime.datetime:
+              now_override = os.environ.get("NOW_UTC_OVERRIDE")
+              dt = parse_iso_dt(now_override) if now_override else datetime.datetime.now(datetime.timezone.utc)
+              assert dt is not None
+              return dt.astimezone(datetime.timezone.utc)
+
+
+          def align_to_heartbeat_utc(
+              target_utc: datetime.datetime,
+              heartbeat_minute: int = HEARTBEAT_MINUTE,
+              allow_early_grace: bool = False,
+          ) -> datetime.datetime:
+              """Return the first hourly :heartbeat_minute >= target_utc (optionally allowing EARLY_GRACE_SECONDS)."""
+              t = target_utc.astimezone(datetime.timezone.utc)
+              if allow_early_grace:
+                  t = t - datetime.timedelta(seconds=EARLY_GRACE_SECONDS)
+              candidate = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
+              if candidate < t:
+                  candidate += datetime.timedelta(hours=1)
+              return candidate
+
+
+          def compute_backoff_retry_utc(
+              now_utc: datetime.datetime,
+              attempt_num: int,
+              backoff_hours: list[int],
+              heartbeat_minute: int = HEARTBEAT_MINUTE,
+          ) -> tuple[datetime.datetime, int]:
+              """Compute next retry UTC aligned to hourly :heartbeat_minute using exponential backoff schedule."""
+              idx = min(max(attempt_num - 1, 0), len(backoff_hours) - 1)
+              delay_h = backoff_hours[idx]
+              # Add at least (delay_h * 60 - 2) minutes or +2 min minimum, then align to next :heartbeat_minute
+              raw_target = now_utc.astimezone(datetime.timezone.utc) + datetime.timedelta(hours=delay_h)
+              # Snap cleanly to the nearest >= :heartbeat_minute at least (delay_h - 0.5)h away, minimum +2 min
+              aligned = align_to_heartbeat_utc(raw_target - datetime.timedelta(minutes=2), heartbeat_minute)
+              min_allowed = now_utc.astimezone(datetime.timezone.utc) + datetime.timedelta(minutes=2)
+              if aligned < min_allowed:
+                  aligned = align_to_heartbeat_utc(min_allowed, heartbeat_minute)
+              return aligned, delay_h
+
+
+          def api_request(
+              path_or_url: str,
+              token: str,
+              *,
+              method: str = "GET",
+              body: dict | None = None,
+              accept: str = "application/vnd.github+json",
+              timeout: int = 30,
+          ) -> tuple[int, bytes]:
+              url = path_or_url if path_or_url.startswith(("http://", "https://")) else f"{API_BASE}/{path_or_url.lstrip('/')}"
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": accept,
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "clash-rules-mrs-workflow",
+              }
+              data_bytes = None
+              if body is not None:
+                  data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                  headers["Content-Type"] = "application/json; charset=utf-8"
+
+              for attempt in range(1, 4):
+                  req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as resp:
+                          return resp.status, resp.read()
+                  except urllib.error.HTTPError as exc:
+                      if exc.code == 404 and method == "GET":
+                          return 404, b""
+                      hdrs = exc.headers or {}
+                      is_rate_limit_403 = exc.code == 403 and (
+                          hdrs.get("Retry-After") is not None or hdrs.get("X-RateLimit-Remaining") == "0"
+                      )
+                      if (exc.code >= 500 or exc.code == 429 or is_rate_limit_403) and attempt < 3:
+                          retry_after = hdrs.get("Retry-After")
+                          wait_s = int(retry_after) if (retry_after and retry_after.isdigit()) else (3 * attempt)
+                          time.sleep(min(wait_s, 30))
+                          continue
+                      body_preview = exc.read().decode("utf-8", "ignore")[:300]
+                      raise RuntimeError(f"GitHub API {method} HTTP {exc.code} for {url}: {body_preview}") from exc
+                  except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+                      if attempt < 3:
+                          time.sleep(3 * attempt)
+                          continue
+                      raise RuntimeError(f"GitHub API {method} network/timeout error for {url}: {exc}") from exc
+              raise RuntimeError(f"Unreachable retry state for {url}")
+
+
+          def api_json(
+              path_or_url: str,
+              token: str,
+              *,
+              method: str = "GET",
+              body: dict | None = None,
+          ) -> tuple[int, Any]:
+              status, data = api_request(path_or_url, token, method=method, body=body, accept="application/vnd.github+json")
+              if status == 404 or not data:
+                  return status, None
+              return status, json.loads(data.decode("utf-8"))
+
+
+          def write_github_kv(env_var: str, values: dict[str, str]) -> None:
+              out_path = os.environ.get(env_var)
+              if not out_path:
+                  return
+              with pathlib.Path(out_path).open("a", encoding="utf-8") as fh:
+                  for k, v in values.items():
+                      fh.write(f"{k}={v}\n")
+
+
+          def write_github_output(values: dict[str, str]) -> None:
+              write_github_kv("GITHUB_OUTPUT", values)
+
+
+          def write_github_env(values: dict[str, str]) -> None:
+              write_github_kv("GITHUB_ENV", values)
+
+
+          def run_retry(cmd: list[str], max_attempts: int = 3, base_delay_sec: int = 5, timeout_sec: int = 180) -> None:
+              for attempt in range(1, max_attempts + 1):
+                  try:
+                      res = subprocess.run(cmd, timeout=timeout_sec)
+                      if res.returncode == 0:
+                          return
+                      err_msg = f"exit code {res.returncode}"
+                  except subprocess.TimeoutExpired:
+                      err_msg = f"timed out after {timeout_sec}s"
+                  if attempt == max_attempts:
+                      raise RuntimeError(f"Command failed after {max_attempts} attempts ({err_msg}): {' '.join(cmd)}")
+                  wait_s = base_delay_sec * (2 ** (attempt - 1))
+                  print(f"Attempt {attempt} failed ({err_msg}), retrying in {wait_s}s...")
+                  time.sleep(wait_s)
+
+
+          def load_json(path: pathlib.Path, default: Any = None) -> Any:
+              if not path.exists():
+                  return default
+              return json.loads(path.read_text(encoding="utf-8"))
+
+
+          def save_json(path: pathlib.Path, data: Any) -> None:
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+          # ==============================================================================
+          # Stage 1: Parameterized Schedule Gatekeeper (with Backoff & Retry Cap)
+          # ==============================================================================
+          def parse_start_time(value: str) -> tuple[int, int]:
+              m = TIME_RE.fullmatch(value.strip())
+              if not m:
+                  raise ValueError(f"Invalid START_TIME '{value}', expected HH:MM (e.g. 01:00 or 10:15)")
+              hour, minute = int(m.group(1)), int(m.group(2))
+              if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                  raise ValueError(f"START_TIME out of range: '{value}'")
+              return hour, minute
+
+
+          def parse_interval_hours(value: str) -> float:
+              try:
+                  hours = float(value.strip())
+              except ValueError as exc:
+                  raise ValueError(f"Invalid CHECK_INTERVAL_HOURS '{value}'") from exc
+              if not (1.0 <= hours <= 720.0):
+                  raise ValueError(
+                      f"CHECK_INTERVAL_HOURS must be in [1, 720] (matches hourly cron heartbeat), got: {hours}"
+                  )
+              return hours
+
+
+          def compute_slots(
+              now_utc: datetime.datetime,
+              interval_hours: float,
+              start_hour: int,
+              start_minute: int,
+              tz_offset: float,
+              grace_seconds: int = EARLY_GRACE_SECONDS,
+          ) -> tuple[datetime.datetime, datetime.datetime]:
+              tz_local = tz_from_offset(tz_offset)
+              now_local = (now_utc + datetime.timedelta(seconds=grace_seconds)).astimezone(tz_local)
+              interval_sec = interval_hours * 3600.0
+              anchor_local = datetime.datetime(2026, 1, 1, start_hour, start_minute, 0, tzinfo=tz_local)
+              elapsed_sec = (now_local - anchor_local).total_seconds()
+              slot_index = math.floor(elapsed_sec / interval_sec)
+              current_slot = anchor_local + datetime.timedelta(seconds=slot_index * interval_sec)
+              next_slot = anchor_local + datetime.timedelta(seconds=(slot_index + 1) * interval_sec)
+              return current_slot, next_slot
+
+
+          def describe_event(event_name: str) -> str:
+              if event_name == "schedule":
+                  return "定时计划触发"
+              if event_name == "workflow_dispatch":
+                  return "手动触发"
+              return f"事件 `{event_name}` 触发"
+
+
+          def cmd_schedule() -> None:
+              gh_token = os.environ["GH_TOKEN"]
+              gh_repo = os.environ["GH_REPO"]
+              event_name = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
+              release_branch = os.environ.get("RELEASE_BRANCH", "release").strip() or "release"
+
+              interval_hours = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
+              start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", "10:15"))
+              start_time_norm = f"{start_hour:02d}:{start_minute:02d}"
+              tz_offset = parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
+              tz_label = format_tz_label(tz_offset)
+              max_retries = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
+              backoff_hours = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "1,2,4"))
+
+              now_utc = get_now_utc()
+              current_slot, next_slot = compute_slots(now_utc, interval_hours, start_hour, start_minute, tz_offset)
+              next_trigger_utc = align_to_heartbeat_utc(next_slot, HEARTBEAT_MINUTE, allow_early_grace=True)
+              _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
+              now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
+
+              status, raw_state = api_request(
+                  f"repos/{gh_repo}/contents/state.json?ref={release_branch}",
+                  gh_token,
+                  accept="application/vnd.github.raw+json",
+              )
+              prev_state: dict = {}
+              if status == 200 and raw_state:
+                  try:
+                      prev_state = json.loads(raw_state.decode("utf-8"))
+                  except json.JSONDecodeError:
+                      print("WARN: Remote state.json is malformed; treating as initial run.")
+
+              prev_sched = prev_state.get("schedule") or {}
+              prev_slot_iso = prev_sched.get("last_checked_slot")
+              prev_slot_dt = parse_iso_dt(prev_slot_iso)
+              prev_retry = prev_sched.get("retry") or {}
+              retry_slot_dt = parse_iso_dt(prev_retry.get("slot"))
+              retry_same_slot = retry_slot_dt is not None and retry_slot_dt == current_slot
+
+              slot_is_due = (prev_slot_dt is None) or (current_slot > prev_slot_dt)
+              retry_attempt_active = False
+              target_source_ids: list[str] = []  # empty means check ALL sources
+
+              if event_name == "schedule":
+                  if prev_slot_dt is None:
+                      should_run = True
+                      reason = "首次运行（尚无历史检查记录），立即执行检查"
+                  elif current_slot > prev_slot_dt:
+                      if retry_same_slot:
+                          attempts = int(prev_retry.get("attempts") or 0)
+                          next_retry_dt = parse_iso_dt(prev_retry.get("next_retry_at_utc"))
+                          exhausted = bool(prev_retry.get("exhausted")) or (attempts > max_retries)
+                          if exhausted:
+                              should_run = False
+                              reason = (
+                                  f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已达自动重试上限"
+                                  f"（{min(attempts, max_retries)}/{max_retries}），等待下次计划触发 {next_trigger_local}"
+                              )
+                          elif next_retry_dt is not None and (now_utc + datetime.timedelta(seconds=EARLY_GRACE_SECONDS)) < next_retry_dt:
+                              _, nr_local, _ = format_dt_pair(next_retry_dt, tz_offset)
+                              should_run = False
+                              reason = (
+                                  f"当前槽位处于失败重试退避期（已失败 {attempts} 次），"
+                                  f"下次自动重试时间为 {nr_local}"
+                              )
+                          else:
+                              should_run = True
+                              retry_attempt_active = True
+                              failed_srcs = prev_retry.get("failed_sources") or []
+                              if isinstance(failed_srcs, list) and failed_srcs:
+                                  target_source_ids = [str(x) for x in failed_srcs]
+                              scope_str = f"（仅重试失败来源：{', '.join(target_source_ids)}）" if target_source_ids else ""
+                              reason = (
+                                  f"执行槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 第 {attempts}/{max_retries} 次自动重试"
+                                  f"{scope_str}"
+                              )
+                      else:
+                          should_run = True
+                          reason = f"已到达计划检查槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label})"
+                  else:
+                      should_run = False
+                      reason = (
+                          f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已检查过，"
+                          f"下次计划触发时间为 {next_trigger_local}"
+                      )
+              else:
+                  should_run = True
+                  reason = f"{describe_event(event_name)}，立即执行全量上游检查"
+
+              effective_slot = current_slot
+              if prev_slot_dt is not None and prev_slot_dt > current_slot:
+                  effective_slot = prev_slot_dt
+
+              interval_display = str(int(interval_hours)) if interval_hours.is_integer() else f"{interval_hours:g}"
+              schedule_ctx = {
+                  "should_run": should_run,
+                  "slot_is_due": slot_is_due,
+                  "retry_attempt_active": retry_attempt_active,
+                  "prev_retry_attempts": int(prev_retry.get("attempts") or 0) if retry_same_slot else 0,
+                  "target_source_ids": target_source_ids,
+                  "max_retries": max_retries,
+                  "backoff_hours": backoff_hours,
+                  "reason": reason,
+                  "event_name": event_name,
+                  "event_label": describe_event(event_name),
+                  "interval_hours": interval_hours,
+                  "interval_display": interval_display,
+                  "start_time": start_time_norm,
+                  "timezone_offset": tz_offset,
+                  "timezone_label": tz_label,
+                  "now_utc": now_iso_utc,
+                  "now_local": now_local_str,
+                  "now_dual": now_dual_str,
+                  "current_slot_iso": current_slot.isoformat(),
+                  "current_slot_local": f"{current_slot:%Y-%m-%d %H:%M} ({tz_label})",
+                  "effective_slot_iso": effective_slot.isoformat(),
+                  "prev_slot_iso": prev_slot_iso,
+                  "next_slot_iso": next_slot.isoformat(),
+                  "next_slot_local": f"{next_slot:%Y-%m-%d %H:%M} ({tz_label})",
+                  "next_trigger_utc": next_trigger_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "next_trigger_local": next_trigger_local,
+                  "next_trigger_dual": next_trigger_dual,
+              }
+
+              save_json(WORK_DIR / "prev_state.json", prev_state)
+              save_json(WORK_DIR / "schedule_ctx.json", schedule_ctx)
+
+              print(f"Schedule config: every {interval_display}h starting at {start_time_norm} ({tz_label}), max_retries={max_retries}, backoff={backoff_hours}h")
+              print(f"Current time:    {now_dual_str}")
+              print(f"Current slot:    {schedule_ctx['current_slot_local']} | Next trigger: {next_trigger_local}")
+              print(f"Last slot:       {prev_slot_iso or 'none'}")
+              print(f"Decision:        should_run={should_run} ({reason})")
+
+              write_github_output({
+                  "should_run": "true" if should_run else "false",
+                  "reason": reason,
+                  "next_slot_local": next_trigger_local,
+              })
+
+
+          # ==============================================================================
+          # Stage 2: Fault-Isolated Upstream Commit, .txt Blob Diff & Asset Integrity
+          # ==============================================================================
+          def compute_config_fingerprint(source: dict) -> str:
+              rule_specs = [
+                  {"out": r["out"], "url": r["url"], "behavior": r["behavior"], "mode": r["mode"], "allow_empty": bool(r.get("allow_empty", False))}
+                  for r in source["rules"]
+              ]
+              payload = json.dumps(
+                  {"rules": rule_specs, "tag": source["tag"], "id": source["id"]},
+                  sort_keys=True,
+                  ensure_ascii=False,
+              ).encode("utf-8")
+              return hashlib.sha256(payload).hexdigest()
+
+
+          def extract_upstream_relpath(rule: dict, upstream_branch: str) -> str:
+              marker = f"/{upstream_branch}/"
+              url = rule["url"]
+              if marker in url:
+                  return url.split(marker, 1)[1].lstrip("/")
+              return rule["src_name"]
+
+
+          def pin_rule_download_url(rule: dict, upstream_repo: str, upstream_branch: str, upstream_sha: str | None) -> str:
+              """Rewrite raw.githubusercontent.com branch URL to immutable commit-SHA URL to bypass Fastly CDN staleness."""
+              url = rule["url"]
+              if not upstream_sha:
+                  return url
+              prefix = f"https://raw.githubusercontent.com/{upstream_repo}/{upstream_branch}/"
+              if url.startswith(prefix):
+                  relpath = url[len(prefix):]
+                  return f"https://raw.githubusercontent.com/{upstream_repo}/{upstream_sha}/{relpath}"
+              return url
+
+
+          def fetch_upstream_rule_blobs(
+              upstream_repo: str,
+              tree_sha: str | None,
+              rules: list[dict],
+              upstream_branch: str,
+              gh_token: str,
+          ) -> dict[str, str] | None:
+              if not tree_sha:
+                  return None
+              relpaths = {r["out"]: extract_upstream_relpath(r, upstream_branch) for r in rules}
+              recursive = any("/" in p for p in relpaths.values())
+              suffix = "?recursive=1" if recursive else ""
+              status, data = api_json(f"repos/{upstream_repo}/git/trees/{tree_sha}{suffix}", gh_token)
+              if status != 200 or not data or data.get("truncated"):
+                  return None
+              path_to_sha = {item["path"]: item["sha"] for item in data.get("tree", []) if item.get("type") == "blob"}
+              blobs: dict[str, str] = {}
+              for out_key, relpath in relpaths.items():
+                  if relpath not in path_to_sha:
+                      return None
+                  blobs[out_key] = path_to_sha[relpath]
+              return blobs
+
+
+          def fetch_branch_files(gh_repo: str, release_branch: str, gh_token: str) -> set[str]:
+              status, data = api_json(f"repos/{gh_repo}/git/trees/{release_branch}?recursive=1", gh_token)
+              if status != 200 or not data or data.get("truncated"):
+                  return set()
+              return {item["path"] for item in data.get("tree", []) if item.get("type") == "blob"}
+
+
+          def is_prev_state_complete(prev_src: dict) -> bool:
+              if not prev_src:
+                  return False
+              for key in REQUIRED_PREV_FIELDS:
+                  if not prev_src.get(key):
+                      return False
+              return parse_iso_dt(prev_src.get("version_updated_at_utc")) is not None
+
+
+          def cmd_upstream() -> None:
+              gh_token = os.environ["GH_TOKEN"]
+              gh_repo = os.environ["GH_REPO"]
+              release_branch = os.environ.get("RELEASE_BRANCH", "release").strip() or "release"
+              req_mihomo = os.environ.get("REQ_MIHOMO_VERSION", "latest").strip() or "latest"
+
+              sources = load_json(SOURCES_FILE)
+              prev_state = load_json(WORK_DIR / "prev_state.json", default={}) or {}
+              schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
+              tz_offset = float(schedule_ctx["timezone_offset"])
+              prev_sources = prev_state.get("sources") or {}
+              target_ids = set(schedule_ctx.get("target_source_ids") or [])
+              current_slot_iso = schedule_ctx["current_slot_iso"]
+
+              branch_files = fetch_branch_files(gh_repo, release_branch, gh_token)
+
+              plan_sources = []
+              sources_to_convert = []
+
+              for src in sources:
+                  sid = src["id"]
+                  tag = src["tag"]
+                  upstream_repo = src["upstream_repo"]
+                  upstream_branch = src["upstream_branch"]
+                  prev_src = prev_sources.get(sid) or {}
+                  cfg_fp = compute_config_fingerprint(src)
+                  prev_complete = is_prev_state_complete(prev_src)
+
+                  # During a targeted retry run, skip sources that already succeeded in this slot!
+                  if target_ids and (sid not in target_ids) and prev_complete and prev_src.get("last_completed_slot") == current_slot_iso:
+                      print(f"[{sid}] already completed in current slot {current_slot_iso}; skipping in targeted retry.")
+                      plan_sources.append({
+                          **src,
+                          "skipped_in_retry": True,
+                          "upstream_error": None,
+                          "config_fingerprint": prev_src.get("config_fingerprint", cfg_fp),
+                          "upstream_commit_sha": prev_src.get("upstream_commit_sha", ""),
+                          "upstream_commit_short": prev_src.get("upstream_commit_short", ""),
+                          "upstream_commit_date_utc": prev_src.get("upstream_commit_date_utc", ""),
+                          "upstream_commit_date_local": prev_src.get("upstream_commit_date_local", "unknown"),
+                          "commit_changed": False,
+                          "txt_blobs_unchanged": False,
+                          "source_blobs": prev_src.get("source_blobs") or {},
+                          "release_exists": True,
+                          "release_intact": True,
+                          "branch_intact": True,
+                          "remote_asset_names": [],
+                          "needs_convert": False,
+                          "convert_reasons": [],
+                          "prev": prev_src,
+                      })
+                      continue
+
+                  try:
+                      commit_status, commit_data = api_json(f"repos/{upstream_repo}/commits/{upstream_branch}", gh_token)
+                      if commit_status != 200 or not commit_data:
+                          raise RuntimeError(f"Upstream commit API HTTP {commit_status} for {upstream_repo}@{upstream_branch}")
+
+                      upstream_sha = commit_data["sha"]
+                      commit_obj = commit_data.get("commit") or {}
+                      commit_tree_sha = (commit_obj.get("tree") or {}).get("sha")
+                      commit_date_raw = (commit_obj.get("committer") or {}).get("date") or (commit_obj.get("author") or {}).get("date")
+                      commit_dt = parse_iso_dt(commit_date_raw)
+                      if commit_dt:
+                          upstream_date_utc, upstream_date_local, _ = format_dt_pair(commit_dt, tz_offset)
+                      else:
+                          upstream_date_utc, upstream_date_local = "", "unknown"
+
+                      rel_status, rel_data = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                      release_exists = rel_status == 200 and rel_data is not None
+                      remote_assets = (rel_data or {}).get("assets", [])
+                      remote_asset_names = sorted(a["name"] for a in remote_assets)
+
+                      prev_rules = prev_src.get("rules") or []
+                      prev_ok_mrs = sorted(r["mrs"] for r in prev_rules if r.get("status") == "ok")
+                      expected_prev_assets = sorted([*prev_ok_mrs, "checksums.sha256"]) if prev_ok_mrs else []
+
+                      release_intact = (
+                          prev_complete
+                          and release_exists
+                          and bool(expected_prev_assets)
+                          and remote_asset_names == expected_prev_assets
+                      )
+                      branch_intact = (
+                          prev_complete
+                          and bool(prev_ok_mrs)
+                          and all(f"{sid}/{mrs}" in branch_files for mrs in prev_ok_mrs)
+                          and f"{sid}/checksums.sha256" in branch_files
+                      )
+
+                      if release_intact:
+                          sha_asset = next((a for a in remote_assets if a["name"] == "checksums.sha256"), None)
+                          if sha_asset and sha_asset.get("url"):
+                              sha_status, remote_sha_bytes = api_request(
+                                  sha_asset["url"], gh_token, accept="application/octet-stream"
+                              )
+                              if sha_status != 200 or remote_sha_bytes.decode("utf-8", "ignore") != prev_src["checksums_sha256"]:
+                                  release_intact = False
+
+                      commit_changed = prev_src.get("upstream_commit_sha") != upstream_sha
+                      prev_blobs = prev_src.get("source_blobs")
+                      current_blobs = prev_blobs
+                      txt_blobs_unchanged = False
+
+                      if commit_changed or not prev_blobs:
+                          fetched_blobs = fetch_upstream_rule_blobs(upstream_repo, commit_tree_sha, src["rules"], upstream_branch, gh_token)
+                          if fetched_blobs is not None:
+                              current_blobs = fetched_blobs
+                              if commit_changed and prev_blobs and fetched_blobs == prev_blobs:
+                                  txt_blobs_unchanged = True
+
+                      reasons = []
+                      if not prev_complete:
+                          reasons.append("initial_or_incomplete_state")
+                      if commit_changed and not txt_blobs_unchanged:
+                          reasons.append("upstream_rules_changed")
+                      if prev_src.get("config_fingerprint") != cfg_fp:
+                          reasons.append("config_changed")
+                      if not release_intact:
+                          reasons.append("release_missing_or_corrupted")
+                      if not branch_intact:
+                          reasons.append("branch_missing_or_incomplete")
+                      if req_mihomo != "latest" and prev_src.get("mihomo_version") != req_mihomo:
+                          reasons.append(f"mihomo_version_pinned({req_mihomo})")
+
+                      needs_convert = len(reasons) > 0
+                      if needs_convert:
+                          sources_to_convert.append(sid)
+
+                      tag_note = ", ".join(reasons) or ("commit_only_unrelated_files" if txt_blobs_unchanged else "up_to_date")
+                      print(f"[{sid}] upstream={upstream_sha[:7]} ({upstream_date_local}) | needs_convert={needs_convert} ({tag_note})")
+
+                      plan_sources.append({
+                          **src,
+                          "skipped_in_retry": False,
+                          "upstream_error": None,
+                          "config_fingerprint": cfg_fp,
+                          "upstream_commit_sha": upstream_sha,
+                          "upstream_commit_short": upstream_sha[:7],
+                          "upstream_commit_date_utc": upstream_date_utc,
+                          "upstream_commit_date_local": upstream_date_local,
+                          "commit_changed": commit_changed,
+                          "txt_blobs_unchanged": txt_blobs_unchanged,
+                          "source_blobs": current_blobs or {},
+                          "release_exists": release_exists,
+                          "release_intact": release_intact,
+                          "branch_intact": branch_intact,
+                          "remote_asset_names": remote_asset_names,
+                          "needs_convert": needs_convert,
+                          "convert_reasons": reasons,
+                          "prev": prev_src,
+                      })
+                  except Exception as exc:
+                      # Fault isolation: record error on this source only, let healthy sources continue!
+                      print(f"[{sid}] ERROR during upstream check: {exc}", file=sys.stderr)
+                      plan_sources.append({
+                          **src,
+                          "skipped_in_retry": False,
+                          "upstream_error": str(exc),
+                          "config_fingerprint": prev_src.get("config_fingerprint", cfg_fp),
+                          "upstream_commit_sha": prev_src.get("upstream_commit_sha", ""),
+                          "upstream_commit_short": prev_src.get("upstream_commit_short", ""),
+                          "upstream_commit_date_utc": prev_src.get("upstream_commit_date_utc", ""),
+                          "upstream_commit_date_local": prev_src.get("upstream_commit_date_local", "unknown"),
+                          "commit_changed": False,
+                          "txt_blobs_unchanged": False,
+                          "source_blobs": prev_src.get("source_blobs") or {},
+                          "release_exists": False,
+                          "release_intact": False,
+                          "branch_intact": False,
+                          "remote_asset_names": [],
+                          "needs_convert": False,
+                          "convert_reasons": [],
+                          "prev": prev_src,
+                      })
+
+              plan = {
+                  "any_convert_needed": len(sources_to_convert) > 0,
+                  "sources_to_convert": sources_to_convert,
+                  "sources": plan_sources,
+              }
+              save_json(WORK_DIR / "check_plan.json", plan)
+              write_github_output({
+                  "any_convert_needed": "true" if plan["any_convert_needed"] else "false",
+                  "sources_to_convert": " ".join(sources_to_convert),
+              })
+
+
+          # ==============================================================================
+          # Stage 2.5: Download Mihomo Binary (only when conversion needed)
+          # ==============================================================================
+          def select_mihomo_asset_url(assets: list[dict]) -> str | None:
+              for pattern in (MIHOMO_COMPAT_RE, MIHOMO_STD_RE):
+                  for asset in assets:
+                      name = asset.get("name", "")
+                      url = asset.get("browser_download_url", "")
+                      if url and pattern.fullmatch(name):
+                          return url
+              return None
+
+
+          def cmd_mihomo() -> None:
+              gh_token = os.environ["GH_TOKEN"]
+              req_version = os.environ.get("REQ_VERSION", "latest").strip() or "latest"
+              mihomo_bin = pathlib.Path(os.environ.get("MIHOMO_BIN", "./mihomo"))
+
+              if req_version == "latest":
+                  endpoint = "repos/MetaCubeX/mihomo/releases/latest"
+              else:
+                  if not VERSION_TAG_RE.fullmatch(req_version):
+                      raise RuntimeError(f"Invalid mihomo_version input: '{req_version}'")
+                  endpoint = f"repos/MetaCubeX/mihomo/releases/tags/{req_version}"
+
+              status, rel = api_json(endpoint, gh_token)
+              if status != 200 or not rel:
+                  raise RuntimeError(f"Failed to query mihomo release '{req_version}' (HTTP {status})")
+
+              version = (rel.get("tag_name") or "").strip()
+              if not VERSION_TAG_RE.fullmatch(version):
+                  raise RuntimeError(f"Invalid mihomo tag_name returned by API: '{version}'")
+
+              url = select_mihomo_asset_url(rel.get("assets") or [])
+              if not url:
+                  raise RuntimeError(f"No matching linux-amd64 .gz asset found in mihomo release {version}")
+
+              print(f"Downloading mihomo {version} from {url} ...")
+              gz_path = WORK_DIR / "mihomo.gz"
+              download_file(url, gz_path, max_time=60, retries=2)
+
+              with gzip.open(gz_path, "rb") as src_gz, mihomo_bin.open("wb") as dst_bin:
+                  shutil.copyfileobj(src_gz, dst_bin)
+              gz_path.unlink(missing_ok=True)
+
+              mihomo_bin.chmod(mihomo_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+              subprocess.run([str(mihomo_bin.resolve()), "-v"], check=True, timeout=30)
+              write_github_env({"MIHOMO_VERSION": version})
+
+
+          # ==============================================================================
+          # Stage 3: Fault-Isolated Parallel Download (SHA-Pinned), Preprocess & Convert
+          # ==============================================================================
+          def normalize_domain(domain: str) -> str | None:
+              domain = domain.strip().strip(".").lower()
+              if not domain or len(domain) > 253:
+                  return None
+              if domain.isascii():
+                  if not ASCII_DOMAIN_RE.fullmatch(domain):
+                      return None
+                  if IPV4_LIKE_RE.fullmatch(domain):
+                      try:
+                          ipaddress.ip_address(domain)
+                          return None
+                      except ValueError:
+                          pass
+                  return domain
+
+              out_labels = []
+              for lbl in domain.split("."):
+                  if not lbl:
+                      return None
+                  if not lbl.isascii():
+                      try:
+                          lbl = lbl.encode("idna").decode("ascii").lower()
+                      except UnicodeError:
+                          return None
+                  if not LABEL_RE.fullmatch(lbl):
+                      return None
+                  out_labels.append(lbl)
+              ascii_domain = ".".join(out_labels)
+              return ascii_domain if len(ascii_domain) <= 253 else None
+
+
+          def download_file(url: str, dest: pathlib.Path, max_time: int = 45, retries: int = 2) -> None:
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              # Budget subprocess timeout strictly above (retries + 1) * (max_time + retry_delay) so curl is never killed mid-retry
+              retry_delay = 3
+              total_timeout = (retries + 1) * (max_time + retry_delay) + 15
+              subprocess.run(
+                  [
+                      "curl", "-fsSL",
+                      "--retry", str(retries),
+                      "--retry-delay", str(retry_delay),
+                      "--retry-all-errors",
+                      "--connect-timeout", "15",
+                      "--max-time", str(max_time),
+                      "-o", str(dest),
+                      url,
+                  ],
+                  check=True,
+                  timeout=total_timeout,
+              )
+
+
+          def validate_clash_yaml(src: pathlib.Path) -> int:
+              text = src.read_text(encoding="utf-8-sig", errors="strict")
+              has_payload, count = False, 0
+              for line in text.splitlines():
+                  stripped = line.strip()
+                  if stripped == "payload:" or stripped.startswith("payload: "):
+                      has_payload = True
+                  elif CLASH_ITEM_RE.match(line):
+                      count += 1
+              if not has_payload or count == 0:
+                  raise RuntimeError(f"Invalid or empty Clash YAML ruleset: {src}")
+              return count
+
+
+          def preprocess_plain_domain(src: pathlib.Path, dst: pathlib.Path) -> tuple[int, int, list[str]]:
+              seen, skipped, samples = set(), 0, []
+              for raw_line in src.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+                  line = raw_line.split("#", 1)[0].strip().strip("'\"").lower()
+                  if not line:
+                      continue
+                  if line.startswith("+."):
+                      prefix, raw_dom = "+.", line[2:]
+                  elif line.startswith("."):
+                      prefix, raw_dom = ".", line[1:]
+                  else:
+                      prefix, raw_dom = "+.", line
+                  norm = normalize_domain(raw_dom)
+                  if not norm:
+                      skipped += 1
+                      if len(samples) < 5:
+                          samples.append(raw_line.strip())
+                      continue
+                  seen.add(f"{prefix}{norm}")
+              items = sorted(seen)
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              dst.write_text("\n".join(items) + ("\n" if items else ""), encoding="utf-8")
+              return len(items), skipped, samples
+
+
+          def preprocess_v2ray_domain(src: pathlib.Path, dst: pathlib.Path) -> tuple[int, int, list[str]]:
+              seen, skipped, samples = set(), 0, []
+              for raw_line in src.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+                  line = raw_line.split("#", 1)[0].strip()
+                  if not line:
+                      continue
+                  line = re.sub(r"\s+@\S+", "", line).strip().lower()
+                  if not line:
+                      continue
+                  if line.startswith(("regexp:", "keyword:", "include:")):
+                      skipped += 1
+                      if len(samples) < 5:
+                          samples.append(raw_line.strip())
+                      continue
+                  if line.startswith("full:"):
+                      prefix, raw_dom = "", line[5:].strip()
+                  elif line.startswith("domain:"):
+                      prefix, raw_dom = "+.", line[7:].strip().lstrip("+.")
+                  else:
+                      prefix, raw_dom = "+.", line.lstrip("+.")
+                  norm = normalize_domain(raw_dom)
+                  if not norm:
+                      skipped += 1
+                      if len(samples) < 5:
+                          samples.append(raw_line.strip())
+                      continue
+                  seen.add(f"{prefix}{norm}")
+              items = sorted(seen)
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              dst.write_text("\n".join(items) + ("\n" if items else ""), encoding="utf-8")
+              return len(items), skipped, samples
+
+
+          def parse_ip_entry(raw_line: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+              line = raw_line.split("#", 1)[0].strip()
+              if not line:
+                  return []
+              if line.startswith("- "):
+                  line = line[2:].strip()
+              line = line.strip("'\"")
+              if not line or line.lower() == "payload:":
+                  return []
+              upper = line.upper()
+              if upper.startswith(("IP-CIDR,", "IP-CIDR6,")):
+                  line = line.split(",", 2)[1].strip()
+              elif upper.startswith("IP:"):
+                  line = line[3:].strip()
+              elif "," in line:
+                  line = line.split(",", 1)[0].strip()
+              line = line.split()[0].strip("'\"")
+              m = BRACKET_IP_RE.match(line)
+              if m:
+                  line = m.group(1)
+              elif line.count(":") == 1:
+                  host, port = line.split(":", 1)
+                  if port.isdigit():
+                      line = host
+              if "-" in line and "/" not in line:
+                  left, right = line.split("-", 1)
+                  try:
+                      start_ip = ipaddress.ip_address(left.strip())
+                      end_ip = ipaddress.ip_address(right.strip())
+                      if start_ip.version == end_ip.version and start_ip <= end_ip:
+                          return list(ipaddress.summarize_address_range(start_ip, end_ip))
+                  except ValueError:
+                      pass
+              try:
+                  return [ipaddress.ip_network(line, strict=False)]
+              except ValueError:
+                  return []
+
+
+          def preprocess_plain_ip(src: pathlib.Path, dst: pathlib.Path) -> tuple[int, int, list[str]]:
+              v4_nets, v6_nets, skipped, samples = [], [], 0, []
+              for raw_line in src.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+                  if not raw_line.split("#", 1)[0].strip():
+                      continue
+                  nets = parse_ip_entry(raw_line)
+                  if not nets:
+                      skipped += 1
+                      if len(samples) < 5:
+                          samples.append(raw_line.strip())
+                      continue
+                  for net in nets:
+                      (v4_nets if isinstance(net, ipaddress.IPv4Network) else v6_nets).append(net)
+              collapsed = [str(n) for n in ipaddress.collapse_addresses(v4_nets)] + [
+                  str(n) for n in ipaddress.collapse_addresses(v6_nets)
+              ]
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              dst.write_text("\n".join(collapsed) + ("\n" if collapsed else ""), encoding="utf-8")
+              return len(collapsed), skipped, samples
+
+
+          def human_size(num_bytes: int) -> str:
+              size = float(num_bytes)
+              for unit in ("B", "KB", "MB", "GB"):
+                  if size < 1024 or unit == "GB":
+                      return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+                  size /= 1024
+              return f"{num_bytes} B"
+
+
+          def process_rule(sid: str, rule: dict, mihomo_bin: str) -> dict:
+              out_stem = rule["out"]
+              mrs_name = f"{out_stem}.mrs"
+              raw_path = RAW_DIR / sid / f"{out_stem}.txt"
+              src_out_dir = OUT_DIR / sid
+              src_out_dir.mkdir(parents=True, exist_ok=True)
+              out_path = src_out_dir / mrs_name
+              allow_empty = rule.get("allow_empty", False)
+
+              mode = rule["mode"]
+              skipped = 0
+              samples: list[str] = []
+              if mode == "clash_yaml":
+                  count = validate_clash_yaml(raw_path)
+                  src_for_mihomo, mihomo_fmt = raw_path, "yaml"
+              else:
+                  clean_path = CLEAN_DIR / sid / f"{out_stem}.txt"
+                  if mode == "plain_domain":
+                      count, skipped, samples = preprocess_plain_domain(raw_path, clean_path)
+                  elif mode == "v2ray_domain":
+                      count, skipped, samples = preprocess_v2ray_domain(raw_path, clean_path)
+                  elif mode == "plain_ip":
+                      count, skipped, samples = preprocess_plain_ip(raw_path, clean_path)
+                  else:
+                      raise RuntimeError(f"Unknown mode: {mode}")
+
+                  if count == 0:
+                      diag = f"raw_bytes={raw_path.stat().st_size}, skipped={skipped}, samples={samples}"
+                      if allow_empty:
+                          print(f"  WARN: [{sid}] {rule['src_name']} has 0 valid entries ({diag}), skipping MRS.")
+                          return {**rule, "mrs": mrs_name, "status": "empty", "size": "-", "count": 0, "skipped": skipped}
+                      raise RuntimeError(f"Zero valid entries after preprocessing ({diag}): {rule['url']}")
+                  src_for_mihomo, mihomo_fmt = clean_path, "text"
+
+              subprocess.run(
+                  [mihomo_bin, "convert-ruleset", rule["behavior"], mihomo_fmt, str(src_for_mihomo), str(out_path)],
+                  check=True,
+                  timeout=120,
+              )
+              if not out_path.exists() or out_path.stat().st_size == 0:
+                  raise RuntimeError(f"Empty MRS output: {out_path}")
+
+              size_str = human_size(out_path.stat().st_size)
+              print(f"  OK: {sid}/{mrs_name} ({count} rules, {size_str}, skipped={skipped})")
+              return {**rule, "mrs": mrs_name, "status": "ok", "size": size_str, "count": count, "skipped": skipped}
+
+
+          def convert_single_source(src: dict, mihomo_bin: str, mihomo_version: str) -> dict:
+              sid = src["id"]
+              upstream_repo = src["upstream_repo"]
+              upstream_branch = src["upstream_branch"]
+              upstream_sha = src.get("upstream_commit_sha")
+
+              # Clean source output directory first to prevent stale partial files
+              src_out_dir = OUT_DIR / sid
+              if src_out_dir.exists():
+                  shutil.rmtree(src_out_dir)
+              src_out_dir.mkdir(parents=True, exist_ok=True)
+
+              # 1. Parallel download using commit-SHA pinned URLs (zero Fastly branch cache staleness)
+              download_tasks = [
+                  (
+                      pin_rule_download_url(rule, upstream_repo, upstream_branch, upstream_sha),
+                      RAW_DIR / sid / f"{rule['out']}.txt",
+                      rule["src_name"],
+                  )
+                  for rule in src["rules"]
+              ]
+              print(f"[{sid}] Downloading {len(download_tasks)} file(s) pinned at {str(upstream_sha)[:7]}...")
+              with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                  futures = {pool.submit(download_file, url, dest): (sname, url) for url, dest, sname in download_tasks}
+                  for fut in concurrent.futures.as_completed(futures):
+                      sname, url = futures[fut]
+                      try:
+                          fut.result()
+                          print(f"  Downloaded [{sid}] {sname}")
+                      except Exception as exc:
+                          raise RuntimeError(f"Failed downloading [{sid}] {sname} ({url}): {exc}") from exc
+
+              # 2. Parallel preprocess & mihomo convert
+              cpu_workers = max(2, min(4, os.cpu_count() or 4))
+              results_map: dict[int, dict] = {}
+              with concurrent.futures.ThreadPoolExecutor(max_workers=cpu_workers) as pool:
+                  futures = {
+                      pool.submit(process_rule, sid, rule, mihomo_bin): (idx, rule["src_name"])
+                      for idx, rule in enumerate(src["rules"])
+                  }
+                  for fut in concurrent.futures.as_completed(futures):
+                      idx, sname = futures[fut]
+                      try:
+                          results_map[idx] = fut.result()
+                      except Exception as exc:
+                          raise RuntimeError(f"Failed converting [{sid}] {sname}: {exc}") from exc
+
+              src_rules = [results_map[idx] for idx in range(len(src["rules"]))]
+              checksum_lines = [
+                  f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}"
+                  for f in sorted(src_out_dir.glob("*.mrs"), key=lambda p: p.name)
+              ]
+              if not checksum_lines:
+                  raise RuntimeError(f"Source {sid} produced 0 MRS files")
+              checksum_text = "\n".join(checksum_lines) + "\n"
+              (src_out_dir / "checksums.sha256").write_text(checksum_text, encoding="utf-8")
+              return {
+                  "status": "ok",
+                  "mihomo_version": mihomo_version,
+                  "checksums_sha256": checksum_text,
+                  "rules": src_rules,
+              }
+
+
+          def cmd_convert() -> None:
+              mihomo_bin = str(pathlib.Path(os.environ.get("MIHOMO_BIN", "./mihomo")).resolve())
+              mihomo_version = os.environ["MIHOMO_VERSION"]
+              plan = load_json(WORK_DIR / "check_plan.json")
+
+              for d in (RAW_DIR, CLEAN_DIR, OUT_DIR):
+                  d.mkdir(parents=True, exist_ok=True)
+
+              target_sources = [s for s in plan["sources"] if s["needs_convert"]]
+              if not target_sources:
+                  print("No sources require conversion.")
+                  save_json(WORK_DIR / "convert_results.json", {})
+                  return
+
+              converted: dict[str, dict] = {}
+              ok_count, fail_count = 0, 0
+              for src in target_sources:
+                  sid = src["id"]
+                  try:
+                      converted[sid] = convert_single_source(src, mihomo_bin, mihomo_version)
+                      ok_count += 1
+                  except Exception as exc:
+                      # Fault isolation: clean partial output and let other sources proceed cleanly!
+                      shutil.rmtree(OUT_DIR / sid, ignore_errors=True)
+                      print(f"[{sid}] ERROR during convert (isolated): {exc}", file=sys.stderr)
+                      converted[sid] = {"status": "failed", "stage": "convert", "error": str(exc)}
+                      fail_count += 1
+
+              save_json(WORK_DIR / "convert_results.json", converted)
+              print(f"Conversion finished: {ok_count} succeeded, {fail_count} failed (fault-isolated).")
+
+
+          # ==============================================================================
+          # Stage 4: State Merge, Retry Backoff Scheduling & Release Notes / README Render
+          # ==============================================================================
+          def pick_sample_mrs(src: dict, rules: list[dict]) -> str:
+              ok_names = [r["mrs"] for r in rules if r.get("status") == "ok"]
+              if src["sample_mrs"] in ok_names:
+                  return src["sample_mrs"]
+              return ok_names[0] if ok_names else src["sample_mrs"]
+
+
+          def overlay_rule_metadata(src_rules: list[dict], prev_rules: list[dict]) -> list[dict]:
+              by_out = {r["out"]: r for r in prev_rules}
+              merged = []
+              for cfg_rule in src_rules:
+                  prev_r = by_out.get(cfg_rule["out"])
+                  if prev_r:
+                      merged.append({**prev_r, "desc": cfg_rule["desc"], "src_name": cfg_rule["src_name"], "url": cfg_rule["url"]})
+                  else:
+                      merged.append({**cfg_rule, "mrs": f"{cfg_rule['out']}.mrs", "status": "empty", "size": "-", "count": 0, "skipped": 0})
+              return merged
+
+
+          def render_route_examples(gh_repo: str, release_branch: str, src: dict, rules: list[dict]) -> list[str]:
+              tag, sid, sample = src["tag"], src["id"], pick_sample_mrs(src, rules)
+              return [
+                  f"- **GitHub Releases 直链（走代理首选，实时更新）：** https://github.com/{gh_repo}/releases/download/{tag}/{sample}",
+                  f"- **GitHub Raw 直链（与孤儿分支强一致，实时更新）：** https://raw.githubusercontent.com/{gh_repo}/{release_branch}/{sid}/{sample}",
+                  f"- **jsDelivr CDN 线路（直连友好，存在约 12 小时缓存）：** https://cdn.jsdelivr.net/gh/{gh_repo}@{release_branch}/{sid}/{sample}",
+              ]
+
+
+          def render_rule_table(gh_repo: str, release_branch: str, src: dict, rules: list[dict]) -> list[str]:
+              tag, sid = src["tag"], src["id"]
+              rows = [
+                  "| MRS 文件 | 类型 | 条目数 | 大小 | 说明与原始文件 | 订阅地址 |",
+                  "| :--- | :---: | ---: | ---: | :--- | :---: |",
+              ]
+              for r in rules:
+                  mrs = r["mrs"]
+                  desc_cell = f"{r['desc']}（[{r['src_name']}]({r['url']})）"
+                  if r.get("skipped"):
+                      desc_cell += f" · 已过滤 {r['skipped']} 条非 MRS 规则"
+                  count_cell = f"{r['count']:,}" if isinstance(r.get("count"), int) else "-"
+                  if r.get("status") == "ok":
+                      rel_url = f"https://github.com/{gh_repo}/releases/download/{tag}/{mrs}"
+                      raw_url = f"https://raw.githubusercontent.com/{gh_repo}/{release_branch}/{sid}/{mrs}"
+                      cdn_url = f"https://cdn.jsdelivr.net/gh/{gh_repo}@{release_branch}/{sid}/{mrs}"
+                      links = f"[Releases]({rel_url}) · [Raw]({raw_url}) · [CDN]({cdn_url})"
+                      rows.append(f"| `{mrs}` | `{r['behavior']}` | {count_cell} | {r['size']} | {desc_cell} | {links} |")
+                  else:
+                      rows.append(f"| `{mrs}` | `{r['behavior']}` | 0 | - | {desc_cell} | 本次检查上游无有效条目 |")
+              return rows
+
+
+          def render_extras(src: dict) -> list[str]:
+              if not src.get("extras"):
+                  return []
+              out = ["", "**其他原文件（非 MRS，请直接引用上游地址）：**"]
+              for ex in src["extras"]:
+                  out.append(f"- **{ex['name']}**：{ex['url']}  \n  {ex['note']}")
+              return out
+
+
+          def status_sentence(src_state: dict) -> str:
+              checked = src_state["last_checked_at_local"]
+              ver_dual = src_state["version_updated_at_dual"]
+              code = src_state["last_check_result"]
+              if code == "failed":
+                  return f"最近一次检查（**{checked}**）**执行失败**，已安排自动重试（详见上方告警）；当前线上版本日期仍为：**{ver_dual}**"
+              if code == "updated":
+                  return f"已于 **{checked}** 检查上游并检测到变更，**已完成 MRS 转换与发布**，当前版本日期为：**{ver_dual}**"
+              if code == "healed":
+                  return f"已于 **{checked}** 检测到远端资产缺失或异常，**已自动重建并补齐 MRS 资产**，当前版本日期为：**{ver_dual}**"
+              if code == "commit_no_mrs_change":
+                  return f"已于 **{checked}** 检查了上游（上游有新提交，但规则内容无变更，跳过资产重传），当前版本日期仍为：**{ver_dual}**"
+              return f"已于 **{checked}** 检查了上游，**无变更**（跳过转换），当前版本日期为：**{ver_dual}**"
+
+
+          def build_schedule_desc(schedule_ctx: dict) -> str:
+              next_trigger = schedule_ctx.get("next_trigger_local") or schedule_ctx.get("next_slot_local", "unknown")
+              slot_note = ""
+              if schedule_ctx.get("next_slot_local") and schedule_ctx["next_slot_local"] != next_trigger:
+                  slot_note = f"（对应 {schedule_ctx['next_slot_local']} 槽位）"
+              return (
+                  f"每 `{schedule_ctx['interval_display']}` 小时检查一次"
+                  f"（起始 `{schedule_ctx['start_time']}` {schedule_ctx['timezone_label']}，"
+                  f"下次预计触发 `{next_trigger}`{slot_note}；受 GitHub Actions 队列影响可能延迟 5–45 分钟）"
+              )
+
+
+          def compute_retry_plan(
+              now_utc: datetime.datetime,
+              schedule_ctx: dict,
+              tz_offset: float,
+          ) -> dict:
+              """Calculate next retry timestamp with exponential backoff & max-retry cap."""
+              max_retries = int(schedule_ctx.get("max_retries", 3))
+              backoff_hours = schedule_ctx.get("backoff_hours") or [1, 2, 4]
+              slot_is_due = bool(schedule_ctx.get("slot_is_due", True))
+              prev_attempts = int(schedule_ctx.get("prev_retry_attempts") or 0)
+              next_trigger_dt = parse_iso_dt(schedule_ctx.get("next_trigger_utc")) or align_to_heartbeat_utc(
+                  now_utc + datetime.timedelta(hours=1), HEARTBEAT_MINUTE
+              )
+
+              if not slot_is_due:
+                  # Today's scheduled slot was already completed; only an extra manual run failed
+                  nr_iso, nr_local, nr_dual = format_dt_pair(next_trigger_dt, tz_offset)
+                  return {
+                      "attempts": prev_attempts,
+                      "max_retries": max_retries,
+                      "exhausted": False,
+                      "delay_hours": 0,
+                      "next_retry_at_utc": nr_iso,
+                      "next_retry_local": nr_local,
+                      "next_retry_dual": nr_dual,
+                      "retry_note": "本周期计划槽位此前已完成，将于下次计划时间自动检查，也可随时手动重新触发",
+                  }
+
+              new_attempts = prev_attempts + 1
+              if max_retries == 0 or new_attempts > max_retries:
+                  nr_iso, nr_local, nr_dual = format_dt_pair(next_trigger_dt, tz_offset)
+                  note = (
+                      "未开启自动重试，将于下次计划时间再次检查"
+                      if max_retries == 0
+                      else f"本周期自动重试已达上限（{max_retries}/{max_retries}），将于下次计划时间再次尝试，也可随时手动触发"
+                  )
+                  return {
+                      "attempts": new_attempts,
+                      "max_retries": max_retries,
+                      "exhausted": True,
+                      "delay_hours": 0,
+                      "next_retry_at_utc": nr_iso,
+                      "next_retry_local": nr_local,
+                      "next_retry_dual": nr_dual,
+                      "retry_note": note,
+                  }
+
+              next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, HEARTBEAT_MINUTE)
+              # Never schedule a retry past the next regular slot trigger
+              if next_retry_utc >= next_trigger_dt:
+                  next_retry_utc = next_trigger_dt
+              nr_iso, nr_local, nr_dual = format_dt_pair(next_retry_utc, tz_offset)
+              return {
+                  "attempts": new_attempts,
+                  "max_retries": max_retries,
+                  "exhausted": False,
+                  "delay_hours": delay_h,
+                  "next_retry_at_utc": nr_iso,
+                  "next_retry_local": nr_local,
+                  "next_retry_dual": nr_dual,
+                  "retry_note": f"第 {new_attempts}/{max_retries} 次自动重试（退避 {delay_h} 小时，恢复成功后自动清除本提示）",
+              }
+
+
+          def build_failure_banner(
+              fail_dual: str,
+              stage: str,
+              err_msg: str,
+              next_retry_dual: str,
+              retry_note: str,
+              run_url: str,
+          ) -> str:
+              stage_cn = STAGE_LABELS.get(stage, stage)
+              safe_err = " ".join(err_msg.split())[:260].replace("`", "'")
+              lines = [
+                  FAILURE_BANNER_START,
+                  "> ⚠️ **最近一次定时/手动检查执行失败（线上 `.mrs` 规则保持上一可用版本未受影响）**",
+                  f"> - **失败时间：** {fail_dual}",
+                  f"> - **失败阶段：** `{stage}`（{stage_cn}）",
+                  f"> - **错误摘要：** `{safe_err}`",
+                  f"> - **下次自动重试时间：** **{next_retry_dual}**（{retry_note}）",
+              ]
+              if run_url:
+                  lines.append(f"> - **运行日志：** [查看本次 Actions 运行详情]({run_url})")
+              lines.append(FAILURE_BANNER_END)
+              return "\n".join(lines)
+
+
+          def strip_old_failure_banner(text: str) -> str:
+              return FAILURE_BANNER_RE.sub("", text).lstrip("\n")
+
+
+          def build_per_source_notes(
+              gh_repo: str,
+              release_branch: str,
+              all_sources: list[dict],
+              src: dict,
+              st: dict,
+              schedule_desc: str,
+              failure_banner: str = "",
+          ) -> str:
+              tag = src["tag"]
+              rules = st["rules"]
+              sample = pick_sample_mrs(src, rules)
+              ok_count = sum(1 for r in rules if r.get("status") == "ok")
+              other_links = " · ".join(
+                  f"[`{o['tag']}`](https://github.com/{gh_repo}/releases/tag/{o['tag']})"
+                  for o in all_sources
+                  if o["tag"] != tag
+              )
+              commit_link = (
+                  f"[`{st['upstream_commit_short']}`](https://github.com/{st['upstream_repo']}/commit/{st['upstream_commit_sha']})"
+                  if st.get("upstream_commit_sha")
+                  else "`unknown`"
+              )
+
+              lines = ["## 检查与版本状态"]
+              if failure_banner:
+                  lines.extend([failure_banner, ""])
+              lines.extend([
+                  f"- **检查说明：** {status_sentence(st)}",
+                  f"- **最近检查时间：** {st['last_checked_at_dual']}",
+                  f"- **当前版本日期：** {st['version_updated_at_dual']}",
+                  f"- **上游最新提交：** {commit_link}（{st.get('upstream_commit_date_local', 'unknown')}）",
+                  f"- **自动检查计划：** {schedule_desc}",
+                  f"- **Mihomo 版本：** `{st['mihomo_version']}`",
+                  f"- **MRS 规则数：** {ok_count}",
+                  f"- **其他规则发布页：** {other_links}",
+                  "",
+                  "## 来源说明",
+                  f"- **上游仓库：** {src['repo_url']}",
+                  f"- **简介：** {src['description']}",
+                  "",
+                  f"## 订阅线路说明（{src['title']}）",
+                  f"以下以本来源的 `{sample}` 为例，将末尾文件名替换为下方任意 `.mrs` 文件名即可使用：",
+                  "",
+                  *render_route_examples(gh_repo, release_branch, src, rules),
+                  "",
+                  "## 规则文件清单",
+                  "",
+                  *render_rule_table(gh_repo, release_branch, src, rules),
+                  *render_extras(src),
+                  "",
+              ])
+              return "\n".join(lines)
+
+
+          def get_run_url(gh_repo: str) -> str:
+              server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+              run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+              return f"{server_url}/{gh_repo}/actions/runs/{run_id}" if run_id else ""
+
+
+          def cmd_render() -> None:
+              gh_repo = os.environ["GH_REPO"]
+              release_branch = os.environ.get("RELEASE_BRANCH", "release").strip() or "release"
+
+              schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
+              plan = load_json(WORK_DIR / "check_plan.json")
+              converted = load_json(WORK_DIR / "convert_results.json", default={}) or {}
+
+              tz_offset = float(schedule_ctx["timezone_offset"])
+              now_utc_dt = parse_iso_dt(schedule_ctx["now_utc"]) or get_now_utc()
+              now_utc = schedule_ctx["now_utc"]
+              now_local = schedule_ctx["now_local"]
+              now_dual = schedule_ctx["now_dual"]
+              current_slot_iso = schedule_ctx["current_slot_iso"]
+              schedule_desc = build_schedule_desc(schedule_ctx)
+              run_url = get_run_url(gh_repo)
+
+              retry_plan = compute_retry_plan(now_utc_dt, schedule_ctx, tz_offset)
+
+              new_sources_state: dict[str, dict] = {}
+              publish_actions: list[dict] = []
+              failed_sources: list[dict] = []
+
+              notes_dir = WORK_DIR / "notes"
+              notes_dir.mkdir(parents=True, exist_ok=True)
+
+              for src in plan["sources"]:
+                  sid = src["id"]
+                  tag = src["tag"]
+                  prev = src.get("prev") or {}
+                  conv = converted.get(sid)
+
+                  # Case A: Skipped during targeted retry (already completed earlier in this slot)
+                  if src.get("skipped_in_retry"):
+                      ver_dt = parse_iso_dt(prev["version_updated_at_utc"]) or now_utc_dt
+                      ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+                      st_keep = {
+                          **prev,
+                          "version_updated_at_utc": ver_utc,
+                          "version_updated_at_local": ver_local,
+                          "version_updated_at_dual": ver_dual,
+                          "rules": overlay_rule_metadata(src["rules"], prev["rules"]),
+                      }
+                      new_sources_state[sid] = st_keep
+                      publish_actions.append({
+                          "id": sid,
+                          "tag": tag,
+                          "title": src["title"],
+                          "is_latest": bool(src["is_latest"]),
+                          "skip_release_touch": True,
+                          "needs_upload": False,
+                          "needs_branch_replace": False,
+                          "check_result": st_keep.get("last_check_result", "no_change"),
+                          "release_exists": True,
+                          "remote_asset_names": [],
+                      })
+                      continue
+
+                  # Case B: Source failed during upstream check or conversion (fault-isolated!)
+                  source_fail_stage = None
+                  source_fail_error = None
+                  if src.get("upstream_error"):
+                      source_fail_stage, source_fail_error = "upstream", src["upstream_error"]
+                  elif conv is not None and conv.get("status") == "failed":
+                      source_fail_stage, source_fail_error = conv.get("stage", "convert"), conv.get("error", "转换失败")
+
+                  if source_fail_stage:
+                      failed_sources.append({"id": sid, "tag": tag, "stage": source_fail_stage, "error": source_fail_error})
+                      banner = build_failure_banner(
+                          now_dual,
+                          source_fail_stage,
+                          source_fail_error or "未知错误",
+                          retry_plan["next_retry_dual"],
+                          retry_plan["retry_note"],
+                          run_url,
+                      )
+                      if is_prev_state_complete(prev):
+                          ver_dt = parse_iso_dt(prev["version_updated_at_utc"]) or now_utc_dt
+                          ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+                          st_fail = {
+                              **prev,
+                              "version_updated_at_utc": ver_utc,
+                              "version_updated_at_local": ver_local,
+                              "version_updated_at_dual": ver_dual,
+                              "last_checked_at_utc": now_utc,
+                              "last_checked_at_local": now_local,
+                              "last_checked_at_dual": now_dual,
+                              "last_check_result": "failed",
+                              "last_error": source_fail_error,
+                              "rules": overlay_rule_metadata(src["rules"], prev["rules"]),
+                          }
+                          new_sources_state[sid] = st_fail
+                          note_text = build_per_source_notes(
+                              gh_repo, release_branch, plan["sources"], src, st_fail, schedule_desc, failure_banner=banner
+                          )
+                          (notes_dir / f"{tag}.md").write_text(note_text, encoding="utf-8")
+                          publish_actions.append({
+                              "id": sid,
+                              "tag": tag,
+                              "title": src["title"],
+                              "is_latest": bool(src["is_latest"]),
+                              "skip_release_touch": False,
+                              "needs_upload": False,
+                              "needs_branch_replace": False,
+                              "is_failed": True,
+                              "failure_banner": banner,
+                              "check_result": "failed",
+                              "release_exists": bool(src["release_exists"]),
+                              "remote_asset_names": src["remote_asset_names"],
+                          })
+                      else:
+                          # Never succeeded before; preserve minimal failure record, skip creating empty Release
+                          new_sources_state[sid] = {
+                              "id": sid,
+                              "tag": tag,
+                              "title": src["title"],
+                              "is_latest": src["is_latest"],
+                              "upstream_repo": src["upstream_repo"],
+                              "upstream_branch": src["upstream_branch"],
+                              "last_checked_at_utc": now_utc,
+                              "last_checked_at_local": now_local,
+                              "last_checked_at_dual": now_dual,
+                              "last_check_result": "failed",
+                              "last_error": source_fail_error,
+                              "version_updated_at_local": "尚未成功构建",
+                              "version_updated_at_dual": "尚未成功构建",
+                              "rules": [],
+                          }
+                          publish_actions.append({
+                              "id": sid,
+                              "tag": tag,
+                              "title": src["title"],
+                              "is_latest": bool(src["is_latest"]),
+                              "skip_release_touch": True,
+                              "needs_upload": False,
+                              "needs_branch_replace": False,
+                              "is_failed": True,
+                              "failure_banner": banner,
+                              "check_result": "failed",
+                              "release_exists": False,
+                              "remote_asset_names": [],
+                          })
+                      continue
+
+                  # Case C: Source succeeded (either converted or verified up-to-date)
+                  if conv is not None:
+                      new_sha = conv["checksums_sha256"]
+                      old_sha = prev.get("checksums_sha256")
+                      mrs_changed = (new_sha != old_sha) or (not is_prev_state_complete(prev))
+                      needs_release_upload = mrs_changed or (not src["release_intact"])
+                      needs_branch_replace = mrs_changed or (not src["branch_intact"])
+
+                      if mrs_changed:
+                          check_result = "updated"
+                          ver_utc_raw = now_utc
+                      elif needs_release_upload or needs_branch_replace:
+                          check_result = "healed"
+                          ver_utc_raw = prev.get("version_updated_at_utc") or now_utc
+                      else:
+                          check_result = "commit_no_mrs_change"
+                          ver_utc_raw = prev.get("version_updated_at_utc") or now_utc
+                      rules_data, mihomo_ver, checksums_text = conv["rules"], conv["mihomo_version"], new_sha
+                  else:
+                      needs_release_upload, needs_branch_replace = False, False
+                      check_result = "commit_no_mrs_change" if src.get("txt_blobs_unchanged") else "no_change"
+                      ver_utc_raw = prev["version_updated_at_utc"]
+                      rules_data = overlay_rule_metadata(src["rules"], prev["rules"])
+                      mihomo_ver, checksums_text = prev["mihomo_version"], prev["checksums_sha256"]
+
+                  ver_dt = parse_iso_dt(ver_utc_raw) or now_utc_dt
+                  ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+
+                  src_state = {
+                      "id": sid,
+                      "tag": tag,
+                      "title": src["title"],
+                      "is_latest": src["is_latest"],
+                      "upstream_repo": src["upstream_repo"],
+                      "upstream_branch": src["upstream_branch"],
+                      "upstream_commit_sha": src["upstream_commit_sha"],
+                      "upstream_commit_short": src["upstream_commit_short"],
+                      "upstream_commit_date_utc": src["upstream_commit_date_utc"],
+                      "upstream_commit_date_local": src["upstream_commit_date_local"],
+                      "source_blobs": src.get("source_blobs") or {},
+                      "config_fingerprint": src["config_fingerprint"],
+                      "last_completed_slot": current_slot_iso,
+                      "version_updated_at_utc": ver_utc,
+                      "version_updated_at_local": ver_local,
+                      "version_updated_at_dual": ver_dual,
+                      "last_checked_at_utc": now_utc,
+                      "last_checked_at_local": now_local,
+                      "last_checked_at_dual": now_dual,
+                      "last_check_result": check_result,
+                      "mihomo_version": mihomo_ver,
+                      "checksums_sha256": checksums_text,
+                      "rules": rules_data,
+                  }
+                  new_sources_state[sid] = src_state
+                  note_text = build_per_source_notes(gh_repo, release_branch, plan["sources"], src, src_state, schedule_desc)
+                  (notes_dir / f"{tag}.md").write_text(note_text, encoding="utf-8")
+                  publish_actions.append({
+                      "id": sid,
+                      "tag": tag,
+                      "title": src["title"],
+                      "is_latest": bool(src["is_latest"]),
+                      "skip_release_touch": False,
+                      "needs_upload": needs_release_upload,
+                      "needs_branch_replace": needs_branch_replace,
+                      "is_failed": False,
+                      "check_result": check_result,
+                      "release_exists": bool(src["release_exists"]),
+                      "remote_asset_names": src["remote_asset_names"],
+                  })
+
+              # Compute global schedule state:
+              # - All sources succeeded -> advance last_checked_slot & clear retry
+              # - Any source failed -> keep previous last_checked_slot & persist backoff retry targeting failed sources
+              if failed_sources:
+                  global_last_slot = schedule_ctx.get("prev_slot_iso")
+                  retry_obj = {
+                      "slot": current_slot_iso,
+                      "attempts": retry_plan["attempts"],
+                      "max_retries": retry_plan["max_retries"],
+                      "exhausted": retry_plan["exhausted"],
+                      "next_retry_at_utc": retry_plan["next_retry_at_utc"],
+                      "next_retry_local": retry_plan["next_retry_local"],
+                      "next_retry_dual": retry_plan["next_retry_dual"],
+                      "retry_note": retry_plan["retry_note"],
+                      "failed_sources": [f["id"] for f in failed_sources],
+                      "last_stage": failed_sources[0]["stage"],
+                      "last_error": failed_sources[0]["error"],
+                  }
+              else:
+                  global_last_slot = schedule_ctx["effective_slot_iso"]
+                  retry_obj = None
+
+              new_state = {
+                  "schema_version": 5,
+                  "schedule": {
+                      "interval_hours": schedule_ctx["interval_hours"],
+                      "start_time": schedule_ctx["start_time"],
+                      "timezone_offset": schedule_ctx["timezone_offset"],
+                      "last_checked_slot": global_last_slot,
+                      "last_checked_at_utc": now_utc,
+                      "last_checked_at_local": now_local,
+                      "next_slot_local": schedule_ctx["next_slot_local"],
+                      "next_trigger_local": schedule_ctx["next_trigger_local"],
+                      "retry": retry_obj,
+                  },
+                  "sources": new_sources_state,
+              }
+              save_json(WORK_DIR / "new_state.json", new_state)
+              save_json(WORK_DIR / "publish_actions.json", publish_actions)
+              save_json(WORK_DIR / "partial_failures.json", {
+                  "failed_sources": failed_sources,
+                  "retry": retry_obj,
+              })
+
+              # Render Master README for orphan release branch & workflow summary
+              total_mrs = sum(1 for st in new_sources_state.values() for r in st.get("rules", []) if r.get("status") == "ok")
+              master = ["# Loyalsoldier Rules (MRS)", ""]
+              if failed_sources and retry_obj:
+                  failed_names = "、".join(f"`{f['id']}`" for f in failed_sources)
+                  master.extend([
+                      build_failure_banner(
+                          now_dual,
+                          failed_sources[0]["stage"],
+                          f"部分来源失败（{failed_names}）：{failed_sources[0]['error']}",
+                          retry_obj["next_retry_dual"],
+                          retry_obj["retry_note"],
+                          run_url,
+                      ),
+                      "",
+                  ])
+
+              master.extend([
+                  "## 检查与调度状态",
+                  f"- **最近检查时间：** {now_dual}",
+                  f"- **触发方式：** {schedule_ctx['event_label']}（{schedule_ctx['reason']}）",
+                  f"- **自动检查计划：** {schedule_desc}",
+                  f"- **重试退避策略：** 每周期最多自动重试 `{schedule_ctx['max_retries']}` 次（退避间隔 `{','.join(str(x) for x in schedule_ctx['backoff_hours'])}` 小时）",
+                  f"- **总 MRS 规则数：** {total_mrs}",
+                  "",
+                  "## 各来源状态与独立发布页导航",
+                  "| 来源 | 检查结果 | 当前版本日期 | 最近检查时间 | 独立发布页 / 目录 |",
+                  "| :--- | :--- | :--- | :--- | :---: |",
+              ])
+              label_map = {
+                  "updated": "已更新并发布",
+                  "healed": "已自动修复并同步",
+                  "commit_no_mrs_change": "上游有提交，MRS 无变更",
+                  "no_change": "无变更（跳过转换）",
+                  "failed": "⚠️ 检查/转换失败（待重试）",
+              }
+              for src in plan["sources"]:
+                  st = new_sources_state[src["id"]]
+                  tag, sid = src["tag"], src["id"]
+                  status_label = label_map.get(st.get("last_check_result", ""), st.get("last_check_result", ""))
+                  master.append(
+                      f"| **{src['title']}** | {status_label} | {st.get('version_updated_at_local', '-')} | "
+                      f"{st.get('last_checked_at_local', '-')} | [Release `{tag}`](https://github.com/{gh_repo}/releases/tag/{tag}) · `{sid}/` |"
+                  )
+
+              master.extend([
+                  "",
+                  "## 订阅线路说明（按来源分目录 / 独立 Release）",
+                  "以下按三个来源分别举例，将示例链接末尾的文件名替换为对应来源清单中的任意 `.mrs` 文件名即可使用：",
+                  "",
+              ])
+              for src in plan["sources"]:
+                  rules = new_sources_state[src["id"]].get("rules", [])
+                  sample = pick_sample_mrs(src, rules)
+                  master.append(f"### {src['title']}（以 `{sample}` 为例）")
+                  master.extend(render_route_examples(gh_repo, release_branch, src, rules))
+                  master.append("")
+
+              master.append("## 规则来源与文件清单")
+              master.append("")
+              for idx, src in enumerate(plan["sources"], 1):
+                  st = new_sources_state[src["id"]]
+                  master.append(f"### {idx}. {src['title']}")
+                  if st.get("rules"):
+                      master.append(f"- **状态：** {status_sentence(st)}")
+                  else:
+                      master.append(f"- **状态：** 首次构建失败（`{st.get('last_error', '未知错误')}`），将在下次重试时重建")
+                  master.append(f"- **来源：** {src['repo_url']}")
+                  master.append(f"- **独立发布页：** https://github.com/{gh_repo}/releases/tag/{src['tag']}")
+                  master.append(f"- **说明：** {src['description']}")
+                  master.append("")
+                  if st.get("rules"):
+                      master.extend(render_rule_table(gh_repo, release_branch, src, st["rules"]))
+                      master.extend(render_extras(src))
+                      master.append("")
+
+              (WORK_DIR / "branch_readme.md").write_text("\n".join(master), encoding="utf-8")
+              print(f"Rendered release notes & README (partial_failures={len(failed_sources)}).")
+
+
+          # ==============================================================================
+          # Stage 5: Transactional Publisher (Independent Releases + Zero-Clone Fast-Path)
+          # ==============================================================================
+          def record_published_tag(tag: str) -> None:
+              tags = load_json(PUBLISHED_TAGS_FILE, default=[]) or []
+              if tag not in tags:
+                  tags.append(tag)
+                  save_json(PUBLISHED_TAGS_FILE, tags)
+
+
+          def sync_releases(gh_repo: str, gh_token: str, actions: list[dict]) -> None:
+              repo_status, repo_info = api_json(f"repos/{gh_repo}", gh_token)
+              if repo_status != 200 or not repo_info:
+                  raise RuntimeError(f"Failed to query repo metadata for {gh_repo}")
+              default_branch = repo_info["default_branch"]
+
+              ordered = sorted(actions, key=lambda a: (bool(a["is_latest"]), a["tag"]))
+              for act in ordered:
+                  sid, tag, title = act["id"], act["tag"], act["title"]
+                  if act.get("skip_release_touch"):
+                      print(f"=== Release [{tag}]: skipped (already completed in slot or no initial release yet) ===")
+                      record_published_tag(tag)
+                      continue
+
+                  is_latest = bool(act["is_latest"])
+                  needs_upload = bool(act["needs_upload"])
+                  notes_file = WORK_DIR / "notes" / f"{tag}.md"
+
+                  if not needs_upload:
+                      if not act.get("release_exists"):
+                          print(f"=== Release [{tag}]: does not exist yet; skipping notes-only edit ===")
+                          continue
+                      mode_desc = "recording isolated failure & retry time" if act.get("is_failed") else "refreshing check status"
+                      print(f"=== Release [{tag}]: {mode_desc} in Release Notes only ===")
+                      edit_cmd = ["gh", "release", "edit", tag, "--repo", gh_repo, "--title", title, "--notes-file", str(notes_file)]
+                      if is_latest:
+                          edit_cmd.append("--latest")
+                      run_retry(edit_cmd)
+                      record_published_tag(tag)
+                      continue
+
+                  src_dir = OUT_DIR / sid
+                  mrs_files = sorted(src_dir.glob("*.mrs"), key=lambda p: p.name)
+                  sha_file = src_dir / "checksums.sha256"
+                  if not mrs_files or not sha_file.exists():
+                      raise RuntimeError(f"Missing converted assets for [{tag}] in {src_dir}")
+
+                  print(f"=== Release [{tag}]: uploading {len(mrs_files)} MRS file(s) + checksums ===")
+                  rel_status, rel_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                  created_now = False
+                  if rel_status == 404:
+                      run_retry([
+                          "gh", "release", "create", tag,
+                          "--repo", gh_repo,
+                          "--target", default_branch,
+                          "--title", title,
+                          "--notes-file", str(notes_file),
+                          "--latest" if is_latest else "--latest=false",
+                      ])
+                      created_now = True
+                      rel_status, rel_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+
+                  run_retry(["gh", "release", "upload", tag, *[str(p) for p in mrs_files], "--repo", gh_repo, "--clobber"])
+
+                  expected_names = {p.name for p in mrs_files} | {"checksums.sha256"}
+                  for asset_name in [a["name"] for a in (rel_info or {}).get("assets", [])]:
+                      if asset_name not in expected_names:
+                          print(f"Removing stale release asset from [{tag}]: {asset_name}")
+                          run_retry(["gh", "release", "delete-asset", tag, asset_name, "--repo", gh_repo, "--yes"])
+
+                  if not created_now:
+                      edit_cmd = ["gh", "release", "edit", tag, "--repo", gh_repo, "--title", title, "--notes-file", str(notes_file)]
+                      if is_latest:
+                          edit_cmd.append("--latest")
+                      run_retry(edit_cmd)
+
+                  run_retry(["gh", "release", "upload", tag, str(sha_file), "--repo", gh_repo, "--clobber"])
+                  record_published_tag(tag)
+
+
+          def try_fast_update_orphan_files(
+              gh_repo: str,
+              gh_token: str,
+              release_branch: str,
+              file_updates: dict[str, str],
+              commit_msg: str,
+          ) -> bool:
+              """Update selected text files on release_branch via Git Data API as a single orphan commit (0 binary transfer)."""
+              ref_status, ref_info = api_json(f"repos/{gh_repo}/git/ref/heads/{release_branch}", gh_token)
+              if ref_status != 200 or not ref_info:
+                  return False
+              cur_commit_sha = (ref_info.get("object") or {}).get("sha")
+              if not cur_commit_sha:
+                  return False
+
+              c_status, commit_info = api_json(f"repos/{gh_repo}/git/commits/{cur_commit_sha}", gh_token)
+              if c_status != 200 or not commit_info:
+                  return False
+              base_tree_sha = (commit_info.get("tree") or {}).get("sha")
+              if not base_tree_sha:
+                  return False
+
+              tree_entries = [
+                  {"path": relpath, "mode": "100644", "type": "blob", "content": content}
+                  for relpath, content in file_updates.items()
+              ]
+              t_status, new_tree = api_json(
+                  f"repos/{gh_repo}/git/trees",
+                  gh_token,
+                  method="POST",
+                  body={"base_tree": base_tree_sha, "tree": tree_entries},
+              )
+              if t_status not in (200, 201) or not new_tree or not new_tree.get("sha"):
+                  return False
+
+              nc_status, new_commit = api_json(
+                  f"repos/{gh_repo}/git/commits",
+                  gh_token,
+                  method="POST",
+                  body={
+                      "message": commit_msg,
+                      "tree": new_tree["sha"],
+                      "parents": [],
+                      "author": {
+                          "name": "github-actions[bot]",
+                          "email": "41898282+github-actions[bot]@users.noreply.github.com",
+                      },
+                  },
+              )
+              if nc_status not in (200, 201) or not new_commit or not new_commit.get("sha"):
+                  return False
+
+              u_status, _ = api_json(
+                  f"repos/{gh_repo}/git/refs/heads/{release_branch}",
+                  gh_token,
+                  method="PATCH",
+                  body={"sha": new_commit["sha"], "force": True},
+              )
+              if u_status != 200:
+                  return False
+
+              print(
+                  f"Updated {', '.join(file_updates.keys())} on '{release_branch}' via Git Data API "
+                  "(single orphan commit, 0 binary transfer)."
+              )
+              return True
+
+
+          def sync_orphan_branch(gh_repo: str, gh_token: str, release_branch: str, actions: list[dict]) -> None:
+              schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
+              updated_ids = [a["id"] for a in actions if a["needs_upload"] or a["needs_branch_replace"]]
+              failed_ids = [a["id"] for a in actions if a.get("is_failed")]
+              if updated_ids and failed_ids:
+                  commit_summary = f"updated: {','.join(updated_ids)} | failed: {','.join(failed_ids)}"
+              elif updated_ids:
+                  commit_summary = f"updated: {','.join(updated_ids)}"
+              elif failed_ids:
+                  commit_summary = f"failed: {','.join(failed_ids)} (retry scheduled)"
+              else:
+                  commit_summary = "checked: no upstream changes"
+              commit_msg = f"chore: {commit_summary} ({schedule_ctx['now_utc']})"
+
+              any_branch_replace = any(a["needs_branch_replace"] for a in actions)
+              if not any_branch_replace:
+                  ok = try_fast_update_orphan_files(
+                      gh_repo,
+                      gh_token,
+                      release_branch,
+                      {
+                          "state.json": (WORK_DIR / "new_state.json").read_text(encoding="utf-8"),
+                          "README.md": (WORK_DIR / "branch_readme.md").read_text(encoding="utf-8"),
+                      },
+                      commit_msg,
+                  )
+                  if ok:
+                      return
+                  print("Fast-path unavailable; falling back to git orphan push...")
+
+              publish_dir = WORK_DIR / "publish_branch"
+              if publish_dir.exists():
+                  shutil.rmtree(publish_dir)
+
+              basic_auth = base64.b64encode(f"x-access-token:{gh_token}".encode("utf-8")).decode("ascii")
+              print(f"::add-mask::{basic_auth}", flush=True)
+              server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+              auth_cfg = f"http.{server_url}/.extraheader=AUTHORIZATION: basic {basic_auth}"
+              remote_url = os.environ.get("GIT_REMOTE_OVERRIDE") or f"{server_url}/{gh_repo}.git"
+
+              all_built_locally = all(
+                  (OUT_DIR / a["id"]).exists() and any((OUT_DIR / a["id"]).glob("*.mrs"))
+                  for a in actions
+              )
+              if all_built_locally:
+                  print("All sources built locally; skipping remote branch clone.")
+                  publish_dir.mkdir(parents=True, exist_ok=True)
+              else:
+                  branch_status, _ = api_json(f"repos/{gh_repo}/branches/{release_branch}", gh_token)
+                  if branch_status == 200:
+                      print(f"Cloning existing '{release_branch}' branch (--depth 1) to preserve unchanged MRS assets...")
+                      run_retry(["git", "-c", auth_cfg, "clone", "--depth", "1", "--branch", release_branch, remote_url, str(publish_dir)])
+                      shutil.rmtree(publish_dir / ".git", ignore_errors=True)
+                  else:
+                      publish_dir.mkdir(parents=True, exist_ok=True)
+
+              valid_source_ids = {act["id"] for act in actions}
+              for act in actions:
+                  sid = act["id"]
+                  src_out = OUT_DIR / sid
+                  dst_dir = publish_dir / sid
+                  if src_out.exists() and any(src_out.glob("*.mrs")):
+                      if dst_dir.exists():
+                          shutil.rmtree(dst_dir)
+                      shutil.copytree(src_out, dst_dir)
+                  elif not dst_dir.exists():
+                      if act.get("is_failed"):
+                          # Initial build failed for this source; allow healthy sources to publish
+                          continue
+                      raise RuntimeError(f"Missing '{sid}/' in '{release_branch}' branch and no local build exists.")
+
+              for item in list(publish_dir.iterdir()):
+                  if item.is_file() and item.suffix == ".mrs":
+                      item.unlink()
+                  elif item.is_dir() and item.name not in valid_source_ids:
+                      shutil.rmtree(item)
+
+              global_lines = []
+              for sid in sorted(valid_source_ids):
+                  sid_dir = publish_dir / sid
+                  if not sid_dir.exists():
+                      continue
+                  for mrs_file in sorted(sid_dir.glob("*.mrs"), key=lambda p: p.name):
+                      digest = hashlib.sha256(mrs_file.read_bytes()).hexdigest()
+                      global_lines.append(f"{digest}  {sid}/{mrs_file.name}")
+              (publish_dir / "checksums.sha256").write_text("\n".join(global_lines) + "\n", encoding="utf-8")
+
+              shutil.copyfile(WORK_DIR / "new_state.json", publish_dir / "state.json")
+              shutil.copyfile(WORK_DIR / "branch_readme.md", publish_dir / "README.md")
+
+              subprocess.run(["git", "init", "-b", release_branch], cwd=publish_dir, check=True)
+              subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=publish_dir, check=True)
+              subprocess.run(
+                  ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
+                  cwd=publish_dir,
+                  check=True,
+              )
+              subprocess.run(["git", "add", "-A"], cwd=publish_dir, check=True)
+              subprocess.run(["git", "commit", "-m", commit_msg], cwd=publish_dir, check=True)
+              run_retry(["git", "-C", str(publish_dir), "-c", auth_cfg, "push", "--force", remote_url, f"{release_branch}:{release_branch}"])
+              print(f"Published single orphan commit to '{release_branch}' branch.")
+
+
+          def cmd_publish() -> None:
+              gh_token = os.environ["GH_TOKEN"]
+              gh_repo = os.environ["GH_REPO"]
+              release_branch = os.environ.get("RELEASE_BRANCH", "release").strip() or "release"
+              actions = load_json(WORK_DIR / "publish_actions.json")
+              sync_releases(gh_repo, gh_token, actions)
+              sync_orphan_branch(gh_repo, gh_token, release_branch, actions)
+
+
+          # ==============================================================================
+          # Stage 6 (Global Failure Fallback): Catastrophic Errors + Persist Retry Backoff
+          # ==============================================================================
+          def infer_failed_stage() -> tuple[str, str]:
+              err_info = load_json(ERROR_FILE, default={}) or {}
+              if err_info.get("stage"):
+                  stage = str(err_info["stage"])
+                  msg = str(err_info.get("error") or "执行异常，请查看运行日志")
+                  return stage, msg
+
+              outcome_checks = [
+                  ("schedule", os.environ.get("GATE_OUTCOME", "")),
+                  ("upstream", os.environ.get("UPSTREAM_OUTCOME", "")),
+                  ("mihomo", os.environ.get("MIHOMO_OUTCOME", "")),
+                  ("convert", os.environ.get("CONVERT_OUTCOME", "")),
+                  ("render", os.environ.get("RENDER_OUTCOME", "")),
+                  ("publish", os.environ.get("PUBLISH_OUTCOME", "")),
+              ]
+              for stage, outcome in outcome_checks:
+                  if outcome in ("failure", "cancelled"):
+                      return stage, f"步骤状态为 {outcome}（可能超时或进程异常终止，请查看运行日志）"
+              return "unknown", "任务未完成，请查看 GitHub Actions 运行日志"
+
+
+          def cmd_report_failure() -> None:
+              gh_token = os.environ["GH_TOKEN"]
+              gh_repo = os.environ["GH_REPO"]
+              release_branch = os.environ.get("RELEASE_BRANCH", "release").strip() or "release"
+
+              schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json", default={}) or {}
+              prev_state = load_json(WORK_DIR / "prev_state.json", default={}) or {}
+              sources = load_json(SOURCES_FILE, default=[]) or []
+              published_tags = set(load_json(PUBLISHED_TAGS_FILE, default=[]) or [])
+
+              try:
+                  tz_offset = float(schedule_ctx["timezone_offset"]) if "timezone_offset" in schedule_ctx else parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
+              except ValueError:
+                  tz_offset = 8.0
+
+              now_utc = get_now_utc()
+              fail_iso_utc, fail_local, fail_dual = format_dt_pair(now_utc, tz_offset)
+
+              # Ensure minimal schedule_ctx defaults if Step 3 failed before creating schedule_ctx.json
+              if not schedule_ctx:
+                  try:
+                      max_r = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
+                  except ValueError:
+                      max_r = 3
+                  try:
+                      bo = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "1,2,4"))
+                  except ValueError:
+                      bo = [1, 2, 4]
+                  schedule_ctx = {
+                      "slot_is_due": True,
+                      "prev_retry_attempts": 0,
+                      "max_retries": max_r,
+                      "backoff_hours": bo,
+                      "current_slot_iso": fail_iso_utc,
+                      "next_trigger_utc": align_to_heartbeat_utc(now_utc + datetime.timedelta(hours=24), HEARTBEAT_MINUTE).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  }
+
+              retry_plan = compute_retry_plan(now_utc, schedule_ctx, tz_offset)
+              stage, err_msg = infer_failed_stage()
+              run_url = get_run_url(gh_repo)
+              banner = build_failure_banner(
+                  fail_dual, stage, err_msg, retry_plan["next_retry_dual"], retry_plan["retry_note"], run_url
+              )
+
+              print(f"Reporting global failure: stage={stage}, next_retry={retry_plan['next_retry_dual']}")
+
+              notes_dir = WORK_DIR / "failure_notes"
+              notes_dir.mkdir(parents=True, exist_ok=True)
+              prev_sources = prev_state.get("sources") or {}
+              schedule_desc = build_schedule_desc(schedule_ctx) if schedule_ctx.get("interval_display") else "详见工作流参数配置"
+
+              un_published_ids = []
+              for src in sources:
+                  sid, tag, title = src["id"], src["tag"], src["title"]
+                  if tag in published_tags:
+                      print(f"  Skipping [{tag}]: already published successfully earlier in this run.")
+                      continue
+                  un_published_ids.append(sid)
+
+                  try:
+                      rel_status, rel_data = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                      if rel_status != 200 or not rel_data:
+                          print(f"  Skipping [{tag}]: Release does not exist yet (HTTP {rel_status}).")
+                          continue
+
+                      prev_src = prev_sources.get(sid) or {}
+                      if is_prev_state_complete(prev_src) and schedule_ctx.get("interval_display"):
+                          ver_dt = parse_iso_dt(prev_src["version_updated_at_utc"]) or now_utc
+                          ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+                          st_render = {
+                              **prev_src,
+                              "version_updated_at_utc": ver_utc,
+                              "version_updated_at_local": ver_local,
+                              "version_updated_at_dual": ver_dual,
+                              "last_checked_at_utc": fail_iso_utc,
+                              "last_checked_at_local": fail_local,
+                              "last_checked_at_dual": fail_dual,
+                              "last_check_result": "failed",
+                              "rules": overlay_rule_metadata(src["rules"], prev_src["rules"]),
+                          }
+                          note_body = build_per_source_notes(
+                              gh_repo, release_branch, sources, src, st_render, schedule_desc, failure_banner=banner
+                          )
+                      else:
+                          existing_body = strip_old_failure_banner(rel_data.get("body") or "")
+                          note_body = f"{banner}\n\n{existing_body}".strip() + "\n"
+
+                      note_file = notes_dir / f"{tag}.md"
+                      note_file.write_text(note_body, encoding="utf-8")
+                      edit_cmd = ["gh", "release", "edit", tag, "--repo", gh_repo, "--title", title, "--notes-file", str(note_file)]
+                      if src.get("is_latest"):
+                          edit_cmd.append("--latest")
+                      run_retry(edit_cmd, max_attempts=2, base_delay_sec=3, timeout_sec=60)
+                      print(f"  Updated failure status on Release [{tag}].")
+                  except Exception as exc:
+                      print(f"  WARN: Could not update Release [{tag}] with failure notice: {exc}", file=sys.stderr)
+
+              # Best-effort persist README.md banner + backoff retry metadata into state.json (WITHOUT advancing last_checked_slot!)
+              try:
+                  file_updates: dict[str, str] = {}
+                  readme_status, raw_readme = api_request(
+                      f"repos/{gh_repo}/contents/README.md?ref={release_branch}",
+                      gh_token,
+                      accept="application/vnd.github.raw+json",
+                  )
+                  if readme_status == 200 and raw_readme:
+                      existing_readme = strip_old_failure_banner(raw_readme.decode("utf-8", "ignore"))
+                      file_updates["README.md"] = f"{banner}\n\n{existing_readme}".strip() + "\n"
+
+                  if prev_state and schedule_ctx.get("slot_is_due", True):
+                      updated_state = json.loads(json.dumps(prev_state))
+                      sched_block = updated_state.setdefault("schedule", {})
+                      sched_block["retry"] = {
+                          "slot": schedule_ctx.get("current_slot_iso"),
+                          "attempts": retry_plan["attempts"],
+                          "max_retries": retry_plan["max_retries"],
+                          "exhausted": retry_plan["exhausted"],
+                          "next_retry_at_utc": retry_plan["next_retry_at_utc"],
+                          "next_retry_local": retry_plan["next_retry_local"],
+                          "next_retry_dual": retry_plan["next_retry_dual"],
+                          "retry_note": retry_plan["retry_note"],
+                          "failed_sources": un_published_ids,
+                          "last_stage": stage,
+                          "last_error": err_msg,
+                      }
+                      file_updates["state.json"] = json.dumps(updated_state, ensure_ascii=False, indent=2) + "\n"
+
+                  if file_updates:
+                      try_fast_update_orphan_files(
+                          gh_repo,
+                          gh_token,
+                          release_branch,
+                          file_updates,
+                          f"chore: record check failure at {stage} ({fail_iso_utc})",
+                      )
+              except Exception as exc:
+                  print(f"  WARN: Could not update orphan branch with failure state: {exc}", file=sys.stderr)
+
+              write_github_output({
+                  "next_retry_local": retry_plan["next_retry_local"],
+                  "failed_stage": stage,
+              })
+
+
+          # ==============================================================================
+          # Stage 7: Final Verification Gate (surface isolated source failures as red run)
+          # ==============================================================================
+          def cmd_verify() -> None:
+              pf = load_json(WORK_DIR / "partial_failures.json", default={}) or {}
+              failed = pf.get("failed_sources") or []
+              retry = pf.get("retry") or {}
+              if not failed:
+                  print("All sources succeeded cleanly.")
+                  return
+
+              names = ", ".join(f"{x['id']}({x['stage']})" for x in failed)
+              next_retry = retry.get("next_retry_local", "unknown")
+              write_github_output({
+                  "partial_failed": "true",
+                  "failed_sources": names,
+                  "next_retry_local": next_retry,
+              })
+              print(f"Partial failure detected (healthy sources already published): {names}; next retry: {next_retry}", file=sys.stderr)
+              sys.exit(1)
+
+
+          def main() -> None:
+              dispatch = {
+                  "schedule": cmd_schedule,
+                  "upstream": cmd_upstream,
+                  "mihomo": cmd_mihomo,
+                  "convert": cmd_convert,
+                  "render": cmd_render,
+                  "publish": cmd_publish,
+                  "report-failure": cmd_report_failure,
+                  "verify": cmd_verify,
+              }
+              if len(sys.argv) != 2 or sys.argv[1] not in dispatch:
+                  sys.exit(f"Usage: {sys.argv[0]} <{'|'.join(dispatch)}>")
+              stage = sys.argv[1]
+              try:
+                  dispatch[stage]()
+              except Exception as exc:
+                  if stage not in ("report-failure", "verify"):
+                      try:
+                          save_json(ERROR_FILE, {
+                              "stage": stage,
+                              "error": str(exc),
+                              "timestamp_utc": get_now_utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          })
+                      except Exception:
+                          pass
+                  print(f"ERROR in engine.py ({stage}): {exc}", file=sys.stderr)
+                  sys.exit(1)
+
+
+          if __name__ == "__main__":
+              main()
+          ENGINE_PY_EOF
+
+      - name: 3. Schedule gatekeeper (with retry backoff)
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 work/engine.py schedule
+
+      - name: 4. Check upstream commits, .txt blobs & asset integrity
+        id: upstream
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REQ_MIHOMO_VERSION: ${{ inputs.mihomo_version || github.event.inputs.mihomo_version || env.DEFAULT_MIHOMO_VERSION }}
+        run: python3 work/engine.py upstream
+
+      - name: 5. Download mihomo (only when conversion needed)
+        id: mihomo
+        if: steps.gate.outputs.should_run == 'true' && steps.upstream.outputs.any_convert_needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQ_VERSION: ${{ inputs.mihomo_version || github.event.inputs.mihomo_version || env.DEFAULT_MIHOMO_VERSION }}
+        run: python3 work/engine.py mihomo
+
+      - name: 6. Convert changed sources to MRS (fault-isolated)
+        id: convert
+        if: steps.gate.outputs.should_run == 'true' && steps.upstream.outputs.any_convert_needed == 'true'
+        run: python3 work/engine.py convert
+
+      - name: 7. Render release notes & branch README
+        id: render
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: python3 work/engine.py render
+
+      - name: 8. Sync independent GitHub Releases & orphan branch
+        id: publish
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 work/engine.py publish
+
+      - name: 9. Report global failure & backoff retry to Release pages
+        id: failure_report
+        if: failure() && steps.gate.outputs.should_run != 'false'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          UPSTREAM_OUTCOME: ${{ steps.upstream.outcome }}
+          MIHOMO_OUTCOME: ${{ steps.mihomo.outcome }}
+          CONVERT_OUTCOME: ${{ steps.convert.outcome }}
+          RENDER_OUTCOME: ${{ steps.render.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          set -euo pipefail
+          [ -f work/engine.py ] && python3 work/engine.py report-failure
+
+      - name: 10. Verify all sources succeeded
+        id: verify
+        if: steps.gate.outputs.should_run == 'true' && steps.publish.outcome == 'success'
+        run: python3 work/engine.py verify
+
+      - name: 11. Write workflow summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          SHOULD_RUN: ${{ steps.gate.outputs.should_run }}
+          GATE_REASON: ${{ steps.gate.outputs.reason }}
+          NEXT_SLOT: ${{ steps.gate.outputs.next_slot_local }}
+          GLOBAL_NEXT_RETRY: ${{ steps.failure_report.outputs.next_retry_local }}
+          GLOBAL_FAILED_STAGE: ${{ steps.failure_report.outputs.failed_stage }}
+          PARTIAL_FAILED_SOURCES: ${{ steps.verify.outputs.failed_sources }}
+          PARTIAL_NEXT_RETRY: ${{ steps.verify.outputs.next_retry_local }}
+        run: |
+          set -euo pipefail
+          TZ_RAW="${TIMEZONE_OFFSET#UTC}"
+          TZ_RAW="${TZ_RAW#utc}"
+          TZ_SIGN=""
+          [[ "$TZ_RAW" != -* && "$TZ_RAW" != +* ]] && TZ_SIGN="+"
+          REASON_TEXT="${GATE_REASON:-未完成（前置步骤失败）}"
+          [ "${GATE_OUTCOME:-}" != "success" ] && REASON_TEXT="调度门控执行失败（请查看 Step 3 日志）"
+          {
+            printf '%s\n' '## MRS 定时检查摘要'
+            printf -- '- **任务状态：** `%s`\n' "${JOB_STATUS:-unknown}"
+            printf -- '- **检查间隔 / 起始时间：** 每 `%s` 小时，起始 `%s` (UTC%s%s)\n' \
+              "$CHECK_INTERVAL_HOURS" "$START_TIME" "$TZ_SIGN" "$TZ_RAW"
+            printf -- '- **重试退避策略：** 每周期最多 `%s` 次（退避 `%s` 小时）\n' \
+              "$MAX_RETRIES_PER_SLOT" "$RETRY_BACKOFF_HOURS"
+            printf -- '- **调度判定：** %s\n' "$REASON_TEXT"
+            if [ -n "${PARTIAL_FAILED_SOURCES:-}" ]; then
+              printf -- '- **部分来源失败（其余来源已正常发布）：** `%s`\n' "$PARTIAL_FAILED_SOURCES"
+              printf -- '- **下次自动重试时间：** **%s**（对应发布页已同步标注失败原因与重试时间）\n' "${PARTIAL_NEXT_RETRY:-unknown}"
+            elif [ -n "${GLOBAL_NEXT_RETRY:-}" ]; then
+              printf -- '- **全局失败阶段：** `%s`\n' "${GLOBAL_FAILED_STAGE:-unknown}"
+              printf -- '- **下次自动重试时间：** **%s**（发布页已同步标注失败原因与重试时间）\n' "$GLOBAL_NEXT_RETRY"
+            elif [ -n "${NEXT_SLOT:-}" ]; then
+              printf -- '- **下次计划触发：** %s\n' "$NEXT_SLOT"
+            fi
+            printf '\n'
+            if [ "${SHOULD_RUN:-false}" = "true" ] && [ -f work/branch_readme.md ]; then
+              cat work/branch_readme.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
