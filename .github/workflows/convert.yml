@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       mihomo_version:
-        description: "指定 mihomo 版本标签（默认 latest，异常回滚时可填如 v1.19.10）"
+        description: "临时指定 mihomo 版本标签（留空则沿用环境变量/默认 latest，如 v1.19.10）"
         type: string
-        default: "latest"
+        default: ""
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ env:
   TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / UTC+8）
   MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3）
   RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
-  HEARTBEAT_MINUTE: '15'                                               # 需与上方 cron 分钟数一致
+  HEARTBEAT_MINUTE: '15'                                               # 需与上方 cron 分钟数一致（0~59）
   RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称
   DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}   # 默认 mihomo 版本
 
@@ -317,20 +317,20 @@ jobs:
         run: |
           set -euo pipefail
           cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v14).
+          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v15).
 
           Subcommands:
             schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
-                              retry backoff & max-retry cap, and per-source pending retry targeting
+                              jitter-proof retry backoff & max-retry cap, and per-source retry targeting
             upstream        - Fault-isolated check of upstream commits, .txt blob SHAs, Release checksums,
-                              and orphan branch integrity
+                              and orphan branch file + checksum integrity
             mihomo          - Resolve & download mihomo binary with strict semver asset matching
             convert         - Fault-isolated parallel download (commit-SHA pinned to bypass raw CDN cache),
                               preprocess, mihomo convert & verify
             render          - Merge per-source state, compute backoff retry schedules for any failed source,
                               and render Release Notes + orphan branch README
-            publish         - Transactionally sync Releases & zero-clone Git Data API / orphan branch push
-            report-failure  - Global fallback on catastrophic errors (schedule/mihomo/render/publish):
+            publish         - Idempotent & transactional sync of Releases + zero-clone Git Data API / orphan push
+            report-failure  - Global fallback on catastrophic errors (including orphan-branch-only failures):
                               persists backoff retry_state into state.json & marks affected Release pages
             verify          - Final gate: exits non-zero if any source failed so GitHub Actions alerts the owner
           """
@@ -365,10 +365,10 @@ jobs:
           SOURCES_FILE = WORK_DIR / "sources.json"
           ERROR_FILE = WORK_DIR / "error_info.json"
           PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
+          PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
 
           API_BASE = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
           EARLY_GRACE_SECONDS = 120   # Allow up to 2 minutes early cron firing to hit the exact slot
-          HEARTBEAT_MINUTE = int(os.environ.get("HEARTBEAT_MINUTE", "15").strip() or "15")
 
           FAILURE_BANNER_START = "<!-- MRS-FAILURE-BANNER-START -->"
           FAILURE_BANNER_END = "<!-- MRS-FAILURE-BANNER-END -->"
@@ -403,12 +403,26 @@ jobs:
               "convert": "上游规则下载与 MRS 转换",
               "render": "渲染发布页文档",
               "publish": "同步 GitHub Releases / 分支",
+              "publish_branch": "同步 release 孤儿分支（Raw/CDN 线路）",
           }
 
 
           # ==============================================================================
-          # Shared Utilities
+          # Shared Utilities & Parameter Parsers
           # ==============================================================================
+          def parse_heartbeat_minute(raw: str | None = None, *, fallback_on_error: bool = False) -> int:
+              val_str = (os.environ.get("HEARTBEAT_MINUTE", "15") if raw is None else raw).strip() or "15"
+              try:
+                  m = int(val_str)
+                  if not (0 <= m <= 59):
+                      raise ValueError(f"HEARTBEAT_MINUTE must be in 0..59, got: {m}")
+                  return m
+              except ValueError as exc:
+                  if fallback_on_error:
+                      return 15
+                  raise ValueError(f"Invalid HEARTBEAT_MINUTE '{val_str}', expected integer 0..59") from exc
+
+
           def parse_tz_offset(raw: str) -> float:
               cleaned = raw.strip().upper()
               if cleaned.startswith("UTC"):
@@ -498,9 +512,18 @@ jobs:
               return dt.astimezone(datetime.timezone.utc)
 
 
+          def floor_to_heartbeat_utc(dt_utc: datetime.datetime, heartbeat_minute: int) -> datetime.datetime:
+              """Return the latest hourly :heartbeat_minute <= dt_utc."""
+              t = dt_utc.astimezone(datetime.timezone.utc)
+              candidate = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
+              if candidate > t:
+                  candidate -= datetime.timedelta(hours=1)
+              return candidate
+
+
           def align_to_heartbeat_utc(
               target_utc: datetime.datetime,
-              heartbeat_minute: int = HEARTBEAT_MINUTE,
+              heartbeat_minute: int,
               allow_early_grace: bool = False,
           ) -> datetime.datetime:
               """Return the first hourly :heartbeat_minute >= target_utc (optionally allowing EARLY_GRACE_SECONDS)."""
@@ -517,16 +540,26 @@ jobs:
               now_utc: datetime.datetime,
               attempt_num: int,
               backoff_hours: list[int],
-              heartbeat_minute: int = HEARTBEAT_MINUTE,
+              heartbeat_minute: int,
           ) -> tuple[datetime.datetime, int]:
-              """Compute next retry UTC aligned to hourly :heartbeat_minute using exponential backoff schedule."""
+              """Compute next retry UTC aligned to :heartbeat_minute without cron-jitter backoff inflation.
+
+              If a scheduled job ran with typical GitHub Actions cron jitter (<= 30 min after :heartbeat_minute),
+              anchor the backoff to that heartbeat (e.g. failure at 10:24 with 1h backoff -> 11:15, not 12:15),
+              while enforcing at least a 15-minute cooldown from now_utc.
+              """
               idx = min(max(attempt_num - 1, 0), len(backoff_hours) - 1)
               delay_h = backoff_hours[idx]
-              # Add at least (delay_h * 60 - 2) minutes or +2 min minimum, then align to next :heartbeat_minute
-              raw_target = now_utc.astimezone(datetime.timezone.utc) + datetime.timedelta(hours=delay_h)
-              # Snap cleanly to the nearest >= :heartbeat_minute at least (delay_h - 0.5)h away, minimum +2 min
-              aligned = align_to_heartbeat_utc(raw_target - datetime.timedelta(minutes=2), heartbeat_minute)
-              min_allowed = now_utc.astimezone(datetime.timezone.utc) + datetime.timedelta(minutes=2)
+              now_u = now_utc.astimezone(datetime.timezone.utc)
+
+              base_hb = floor_to_heartbeat_utc(now_u, heartbeat_minute)
+              jitter_min = (now_u - base_hb).total_seconds() / 60.0
+              if jitter_min <= 30.0:
+                  aligned = base_hb + datetime.timedelta(hours=delay_h)
+              else:
+                  aligned = align_to_heartbeat_utc(now_u + datetime.timedelta(hours=delay_h), heartbeat_minute, allow_early_grace=True)
+
+              min_allowed = now_u + datetime.timedelta(minutes=15)
               if aligned < min_allowed:
                   aligned = align_to_heartbeat_utc(min_allowed, heartbeat_minute)
               return aligned, delay_h
@@ -695,6 +728,7 @@ jobs:
               event_name = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
               release_branch = os.environ.get("RELEASE_BRANCH", "release").strip() or "release"
 
+              hb_minute = parse_heartbeat_minute()
               interval_hours = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
               start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", "10:15"))
               start_time_norm = f"{start_hour:02d}:{start_minute:02d}"
@@ -705,7 +739,7 @@ jobs:
 
               now_utc = get_now_utc()
               current_slot, next_slot = compute_slots(now_utc, interval_hours, start_hour, start_minute, tz_offset)
-              next_trigger_utc = align_to_heartbeat_utc(next_slot, HEARTBEAT_MINUTE, allow_early_grace=True)
+              next_trigger_utc = align_to_heartbeat_utc(next_slot, hb_minute, allow_early_grace=True)
               _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
               now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
 
@@ -791,6 +825,7 @@ jobs:
                   "target_source_ids": target_source_ids,
                   "max_retries": max_retries,
                   "backoff_hours": backoff_hours,
+                  "heartbeat_minute": hb_minute,
                   "reason": reason,
                   "event_name": event_name,
                   "event_label": describe_event(event_name),
@@ -816,7 +851,7 @@ jobs:
               save_json(WORK_DIR / "prev_state.json", prev_state)
               save_json(WORK_DIR / "schedule_ctx.json", schedule_ctx)
 
-              print(f"Schedule config: every {interval_display}h starting at {start_time_norm} ({tz_label}), max_retries={max_retries}, backoff={backoff_hours}h")
+              print(f"Schedule config: every {interval_display}h starting at {start_time_norm} ({tz_label}), hb=:{hb_minute:02d}, max_retries={max_retries}, backoff={backoff_hours}h")
               print(f"Current time:    {now_dual_str}")
               print(f"Current slot:    {schedule_ctx['current_slot_local']} | Next trigger: {next_trigger_local}")
               print(f"Last slot:       {prev_slot_iso or 'none'}")
@@ -889,11 +924,30 @@ jobs:
               return blobs
 
 
-          def fetch_branch_files(gh_repo: str, release_branch: str, gh_token: str) -> set[str]:
-              status, data = api_json(f"repos/{gh_repo}/git/trees/{release_branch}?recursive=1", gh_token)
-              if status != 200 or not data or data.get("truncated"):
-                  return set()
-              return {item["path"] for item in data.get("tree", []) if item.get("type") == "blob"}
+          def fetch_branch_integrity_snapshot(gh_repo: str, release_branch: str, gh_token: str) -> tuple[set[str], dict[str, str]]:
+              """Return (all_blob_paths, per_source_checksums_text) from orphan branch using 2 lightweight API calls."""
+              t_status, t_data = api_json(f"repos/{gh_repo}/git/trees/{release_branch}?recursive=1", gh_token)
+              if t_status != 200 or not t_data or t_data.get("truncated"):
+                  return set(), {}
+              blob_paths = {item["path"] for item in t_data.get("tree", []) if item.get("type") == "blob"}
+
+              per_src_lines: dict[str, list[str]] = {}
+              c_status, raw_global_sha = api_request(
+                  f"repos/{gh_repo}/contents/checksums.sha256?ref={release_branch}",
+                  gh_token,
+                  accept="application/vnd.github.raw+json",
+              )
+              if c_status == 200 and raw_global_sha:
+                  for line in raw_global_sha.decode("utf-8", "ignore").splitlines():
+                      if "  " not in line:
+                          continue
+                      digest, rel = line.split("  ", 1)
+                      if "/" in rel:
+                          sid, fname = rel.split("/", 1)
+                          per_src_lines.setdefault(sid, []).append(f"{digest}  {fname}")
+
+              per_src_text = {sid: "\n".join(sorted(lines, key=lambda s: s.split("  ", 1)[1])) + "\n" for sid, lines in per_src_lines.items()}
+              return blob_paths, per_src_text
 
 
           def is_prev_state_complete(prev_src: dict) -> bool:
@@ -919,7 +973,7 @@ jobs:
               target_ids = set(schedule_ctx.get("target_source_ids") or [])
               current_slot_iso = schedule_ctx["current_slot_iso"]
 
-              branch_files = fetch_branch_files(gh_repo, release_branch, gh_token)
+              branch_files, branch_sha_by_src = fetch_branch_integrity_snapshot(gh_repo, release_branch, gh_token)
 
               plan_sources = []
               sources_to_convert = []
@@ -933,7 +987,6 @@ jobs:
                   cfg_fp = compute_config_fingerprint(src)
                   prev_complete = is_prev_state_complete(prev_src)
 
-                  # During a targeted retry run, skip sources that already succeeded in this slot!
                   if target_ids and (sid not in target_ids) and prev_complete and prev_src.get("last_completed_slot") == current_slot_iso:
                       print(f"[{sid}] already completed in current slot {current_slot_iso}; skipping in targeted retry.")
                       plan_sources.append({
@@ -993,6 +1046,7 @@ jobs:
                           and bool(prev_ok_mrs)
                           and all(f"{sid}/{mrs}" in branch_files for mrs in prev_ok_mrs)
                           and f"{sid}/checksums.sha256" in branch_files
+                          and branch_sha_by_src.get(sid) == prev_src.get("checksums_sha256")
                       )
 
                       if release_intact:
@@ -1026,7 +1080,7 @@ jobs:
                       if not release_intact:
                           reasons.append("release_missing_or_corrupted")
                       if not branch_intact:
-                          reasons.append("branch_missing_or_incomplete")
+                          reasons.append("branch_missing_or_corrupted")
                       if req_mihomo != "latest" and prev_src.get("mihomo_version") != req_mihomo:
                           reasons.append(f"mihomo_version_pinned({req_mihomo})")
 
@@ -1058,8 +1112,8 @@ jobs:
                           "prev": prev_src,
                       })
                   except Exception as exc:
-                      # Fault isolation: record error on this source only, let healthy sources continue!
                       print(f"[{sid}] ERROR during upstream check: {exc}", file=sys.stderr)
+                      # Mark release_exists=None (unknown) so publisher verifies directly before deciding whether to update notes!
                       plan_sources.append({
                           **src,
                           "skipped_in_retry": False,
@@ -1072,7 +1126,7 @@ jobs:
                           "commit_changed": False,
                           "txt_blobs_unchanged": False,
                           "source_blobs": prev_src.get("source_blobs") or {},
-                          "release_exists": False,
+                          "release_exists": None,
                           "release_intact": False,
                           "branch_intact": False,
                           "remote_asset_names": [],
@@ -1179,7 +1233,6 @@ jobs:
 
           def download_file(url: str, dest: pathlib.Path, max_time: int = 45, retries: int = 2) -> None:
               dest.parent.mkdir(parents=True, exist_ok=True)
-              # Budget subprocess timeout strictly above (retries + 1) * (max_time + retry_delay) so curl is never killed mid-retry
               retry_delay = 3
               total_timeout = (retries + 1) * (max_time + retry_delay) + 15
               subprocess.run(
@@ -1392,13 +1445,11 @@ jobs:
               upstream_branch = src["upstream_branch"]
               upstream_sha = src.get("upstream_commit_sha")
 
-              # Clean source output directory first to prevent stale partial files
               src_out_dir = OUT_DIR / sid
               if src_out_dir.exists():
                   shutil.rmtree(src_out_dir)
               src_out_dir.mkdir(parents=True, exist_ok=True)
 
-              # 1. Parallel download using commit-SHA pinned URLs (zero Fastly branch cache staleness)
               download_tasks = [
                   (
                       pin_rule_download_url(rule, upstream_repo, upstream_branch, upstream_sha),
@@ -1418,7 +1469,6 @@ jobs:
                       except Exception as exc:
                           raise RuntimeError(f"Failed downloading [{sid}] {sname} ({url}): {exc}") from exc
 
-              # 2. Parallel preprocess & mihomo convert
               cpu_workers = max(2, min(4, os.cpu_count() or 4))
               results_map: dict[int, dict] = {}
               with concurrent.futures.ThreadPoolExecutor(max_workers=cpu_workers) as pool:
@@ -1472,7 +1522,6 @@ jobs:
                       converted[sid] = convert_single_source(src, mihomo_bin, mihomo_version)
                       ok_count += 1
                   except Exception as exc:
-                      # Fault isolation: clean partial output and let other sources proceed cleanly!
                       shutil.rmtree(OUT_DIR / sid, ignore_errors=True)
                       print(f"[{sid}] ERROR during convert (isolated): {exc}", file=sys.stderr)
                       converted[sid] = {"status": "failed", "stage": "convert", "error": str(exc)}
@@ -1577,17 +1626,17 @@ jobs:
               schedule_ctx: dict,
               tz_offset: float,
           ) -> dict:
-              """Calculate next retry timestamp with exponential backoff & max-retry cap."""
+              """Calculate next retry timestamp with jitter-proof exponential backoff & max-retry cap."""
+              hb_minute = int(schedule_ctx.get("heartbeat_minute", parse_heartbeat_minute(fallback_on_error=True)))
               max_retries = int(schedule_ctx.get("max_retries", 3))
               backoff_hours = schedule_ctx.get("backoff_hours") or [1, 2, 4]
               slot_is_due = bool(schedule_ctx.get("slot_is_due", True))
               prev_attempts = int(schedule_ctx.get("prev_retry_attempts") or 0)
               next_trigger_dt = parse_iso_dt(schedule_ctx.get("next_trigger_utc")) or align_to_heartbeat_utc(
-                  now_utc + datetime.timedelta(hours=1), HEARTBEAT_MINUTE
+                  now_utc + datetime.timedelta(hours=1), hb_minute
               )
 
               if not slot_is_due:
-                  # Today's scheduled slot was already completed; only an extra manual run failed
                   nr_iso, nr_local, nr_dual = format_dt_pair(next_trigger_dt, tz_offset)
                   return {
                       "attempts": prev_attempts,
@@ -1619,8 +1668,7 @@ jobs:
                       "retry_note": note,
                   }
 
-              next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, HEARTBEAT_MINUTE)
-              # Never schedule a retry past the next regular slot trigger
+              next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, hb_minute)
               if next_retry_utc >= next_trigger_dt:
                   next_retry_utc = next_trigger_dt
               nr_iso, nr_local, nr_dual = format_dt_pair(next_retry_utc, tz_offset)
@@ -1643,12 +1691,14 @@ jobs:
               next_retry_dual: str,
               retry_note: str,
               run_url: str,
+              headline: str | None = None,
           ) -> str:
               stage_cn = STAGE_LABELS.get(stage, stage)
               safe_err = " ".join(err_msg.split())[:260].replace("`", "'")
+              title_line = headline or "最近一次定时/手动检查执行失败（线上 `.mrs` 规则保持上一可用版本未受影响）"
               lines = [
                   FAILURE_BANNER_START,
-                  "> ⚠️ **最近一次定时/手动检查执行失败（线上 `.mrs` 规则保持上一可用版本未受影响）**",
+                  f"> ⚠️ **{title_line}**",
                   f"> - **失败时间：** {fail_dual}",
                   f"> - **失败阶段：** `{stage}`（{stage_cn}）",
                   f"> - **错误摘要：** `{safe_err}`",
@@ -1757,7 +1807,6 @@ jobs:
                   prev = src.get("prev") or {}
                   conv = converted.get(sid)
 
-                  # Case A: Skipped during targeted retry (already completed earlier in this slot)
                   if src.get("skipped_in_retry"):
                       ver_dt = parse_iso_dt(prev["version_updated_at_utc"]) or now_utc_dt
                       ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
@@ -1783,7 +1832,6 @@ jobs:
                       })
                       continue
 
-                  # Case B: Source failed during upstream check or conversion (fault-isolated!)
                   source_fail_stage = None
                   source_fail_error = None
                   if src.get("upstream_error"):
@@ -1832,11 +1880,10 @@ jobs:
                               "is_failed": True,
                               "failure_banner": banner,
                               "check_result": "failed",
-                              "release_exists": bool(src["release_exists"]),
+                              "release_exists": src["release_exists"],  # None if unknown -> publisher verifies directly
                               "remote_asset_names": src["remote_asset_names"],
                           })
                       else:
-                          # Never succeeded before; preserve minimal failure record, skip creating empty Release
                           new_sources_state[sid] = {
                               "id": sid,
                               "tag": tag,
@@ -1869,7 +1916,6 @@ jobs:
                           })
                       continue
 
-                  # Case C: Source succeeded (either converted or verified up-to-date)
                   if conv is not None:
                       new_sha = conv["checksums_sha256"]
                       old_sha = prev.get("checksums_sha256")
@@ -1939,9 +1985,6 @@ jobs:
                       "remote_asset_names": src["remote_asset_names"],
                   })
 
-              # Compute global schedule state:
-              # - All sources succeeded -> advance last_checked_slot & clear retry
-              # - Any source failed -> keep previous last_checked_slot & persist backoff retry targeting failed sources
               if failed_sources:
                   global_last_slot = schedule_ctx.get("prev_slot_iso")
                   retry_obj = {
@@ -1983,7 +2026,6 @@ jobs:
                   "retry": retry_obj,
               })
 
-              # Render Master README for orphan release branch & workflow summary
               total_mrs = sum(1 for st in new_sources_state.values() for r in st.get("rules", []) if r.get("status") == "ok")
               master = ["# Loyalsoldier Rules (MRS)", ""]
               if failed_sources and retry_obj:
@@ -2064,7 +2106,7 @@ jobs:
 
 
           # ==============================================================================
-          # Stage 5: Transactional Publisher (Independent Releases + Zero-Clone Fast-Path)
+          # Stage 5: Idempotent Transactional Publisher (Releases + Zero-Clone Fast-Path)
           # ==============================================================================
           def record_published_tag(tag: str) -> None:
               tags = load_json(PUBLISHED_TAGS_FILE, default=[]) or []
@@ -2073,7 +2115,53 @@ jobs:
                   save_json(PUBLISHED_TAGS_FILE, tags)
 
 
+          def ensure_release_exists(
+              gh_repo: str,
+              gh_token: str,
+              tag: str,
+              default_branch: str,
+              title: str,
+              notes_file: pathlib.Path,
+              is_latest: bool,
+          ) -> tuple[bool, dict | None]:
+              """Idempotently ensure Release exists even if an earlier create timed out after succeeding server-side."""
+              for attempt in range(1, 4):
+                  rel_status, rel_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                  if rel_status == 200 and rel_info is not None:
+                      return (attempt > 1), rel_info
+                  try:
+                      res = subprocess.run(
+                          [
+                              "gh", "release", "create", tag,
+                              "--repo", gh_repo,
+                              "--target", default_branch,
+                              "--title", title,
+                              "--notes-file", str(notes_file),
+                              "--latest" if is_latest else "--latest=false",
+                          ],
+                          timeout=120,
+                      )
+                      if res.returncode == 0:
+                          _, created_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                          return True, created_info
+                      err_msg = f"exit code {res.returncode}"
+                  except subprocess.TimeoutExpired:
+                      err_msg = "timed out after 120s"
+
+                  # Before retrying create, re-check if server already created it
+                  re_status, re_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                  if re_status == 200 and re_info is not None:
+                      return True, re_info
+                  if attempt == 3:
+                      raise RuntimeError(f"Failed creating release [{tag}] after 3 attempts ({err_msg})")
+                  wait_s = 5 * (2 ** (attempt - 1))
+                  print(f"Release create [{tag}] attempt {attempt} failed ({err_msg}), retrying in {wait_s}s...")
+                  time.sleep(wait_s)
+              raise RuntimeError(f"Unreachable ensure_release_exists state for [{tag}]")
+
+
           def sync_releases(gh_repo: str, gh_token: str, actions: list[dict]) -> None:
+              save_json(PUBLISH_PHASE_FILE, {"phase": "releases"})
               repo_status, repo_info = api_json(f"repos/{gh_repo}", gh_token)
               if repo_status != 200 or not repo_info:
                   raise RuntimeError(f"Failed to query repo metadata for {gh_repo}")
@@ -2092,7 +2180,12 @@ jobs:
                   notes_file = WORK_DIR / "notes" / f"{tag}.md"
 
                   if not needs_upload:
-                      if not act.get("release_exists"):
+                      rel_exists = act.get("release_exists")
+                      # If upstream errored before checking release existence (None), verify directly so failure notice is NOT skipped!
+                      if rel_exists is None:
+                          st_code, _ = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                          rel_exists = (st_code == 200)
+                      if not rel_exists:
                           print(f"=== Release [{tag}]: does not exist yet; skipping notes-only edit ===")
                           continue
                       mode_desc = "recording isolated failure & retry time" if act.get("is_failed") else "refreshing check status"
@@ -2111,19 +2204,9 @@ jobs:
                       raise RuntimeError(f"Missing converted assets for [{tag}] in {src_dir}")
 
                   print(f"=== Release [{tag}]: uploading {len(mrs_files)} MRS file(s) + checksums ===")
-                  rel_status, rel_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
-                  created_now = False
-                  if rel_status == 404:
-                      run_retry([
-                          "gh", "release", "create", tag,
-                          "--repo", gh_repo,
-                          "--target", default_branch,
-                          "--title", title,
-                          "--notes-file", str(notes_file),
-                          "--latest" if is_latest else "--latest=false",
-                      ])
-                      created_now = True
-                      rel_status, rel_info = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
+                  created_now, rel_info = ensure_release_exists(
+                      gh_repo, gh_token, tag, default_branch, title, notes_file, is_latest
+                  )
 
                   run_retry(["gh", "release", "upload", tag, *[str(p) for p in mrs_files], "--repo", gh_repo, "--clobber"])
 
@@ -2212,6 +2295,7 @@ jobs:
 
 
           def sync_orphan_branch(gh_repo: str, gh_token: str, release_branch: str, actions: list[dict]) -> None:
+              save_json(PUBLISH_PHASE_FILE, {"phase": "orphan_branch"})
               schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
               updated_ids = [a["id"] for a in actions if a["needs_upload"] or a["needs_branch_replace"]]
               failed_ids = [a["id"] for a in actions if a.get("is_failed")]
@@ -2238,6 +2322,7 @@ jobs:
                       commit_msg,
                   )
                   if ok:
+                      save_json(PUBLISH_PHASE_FILE, {"phase": "done"})
                       return
                   print("Fast-path unavailable; falling back to git orphan push...")
 
@@ -2278,7 +2363,6 @@ jobs:
                       shutil.copytree(src_out, dst_dir)
                   elif not dst_dir.exists():
                       if act.get("is_failed"):
-                          # Initial build failed for this source; allow healthy sources to publish
                           continue
                       raise RuntimeError(f"Missing '{sid}/' in '{release_branch}' branch and no local build exists.")
 
@@ -2311,6 +2395,7 @@ jobs:
               subprocess.run(["git", "add", "-A"], cwd=publish_dir, check=True)
               subprocess.run(["git", "commit", "-m", commit_msg], cwd=publish_dir, check=True)
               run_retry(["git", "-C", str(publish_dir), "-c", auth_cfg, "push", "--force", remote_url, f"{release_branch}:{release_branch}"])
+              save_json(PUBLISH_PHASE_FILE, {"phase": "done"})
               print(f"Published single orphan commit to '{release_branch}' branch.")
 
 
@@ -2328,8 +2413,11 @@ jobs:
           # ==============================================================================
           def infer_failed_stage() -> tuple[str, str]:
               err_info = load_json(ERROR_FILE, default={}) or {}
+              phase_info = load_json(PUBLISH_PHASE_FILE, default={}) or {}
               if err_info.get("stage"):
                   stage = str(err_info["stage"])
+                  if stage == "publish" and phase_info.get("phase") == "orphan_branch":
+                      stage = "publish_branch"
                   msg = str(err_info.get("error") or "执行异常，请查看运行日志")
                   return stage, msg
 
@@ -2343,6 +2431,8 @@ jobs:
               ]
               for stage, outcome in outcome_checks:
                   if outcome in ("failure", "cancelled"):
+                      if stage == "publish" and phase_info.get("phase") == "orphan_branch":
+                          stage = "publish_branch"
                       return stage, f"步骤状态为 {outcome}（可能超时或进程异常终止，请查看运行日志）"
               return "unknown", "任务未完成，请查看 GitHub Actions 运行日志"
 
@@ -2357,6 +2447,7 @@ jobs:
               sources = load_json(SOURCES_FILE, default=[]) or []
               published_tags = set(load_json(PUBLISHED_TAGS_FILE, default=[]) or [])
 
+              hb_minute = parse_heartbeat_minute(fallback_on_error=True)
               try:
                   tz_offset = float(schedule_ctx["timezone_offset"]) if "timezone_offset" in schedule_ctx else parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
               except ValueError:
@@ -2365,7 +2456,6 @@ jobs:
               now_utc = get_now_utc()
               fail_iso_utc, fail_local, fail_dual = format_dt_pair(now_utc, tz_offset)
 
-              # Ensure minimal schedule_ctx defaults if Step 3 failed before creating schedule_ctx.json
               if not schedule_ctx:
                   try:
                       max_r = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
@@ -2380,15 +2470,22 @@ jobs:
                       "prev_retry_attempts": 0,
                       "max_retries": max_r,
                       "backoff_hours": bo,
+                      "heartbeat_minute": hb_minute,
                       "current_slot_iso": fail_iso_utc,
-                      "next_trigger_utc": align_to_heartbeat_utc(now_utc + datetime.timedelta(hours=24), HEARTBEAT_MINUTE).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "next_trigger_utc": align_to_heartbeat_utc(now_utc + datetime.timedelta(hours=24), hb_minute).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   }
 
               retry_plan = compute_retry_plan(now_utc, schedule_ctx, tz_offset)
               stage, err_msg = infer_failed_stage()
+              is_orphan_branch_failure = (stage == "publish_branch")
               run_url = get_run_url(gh_repo)
+              headline = (
+                  f"GitHub Releases 已更新，但 `{release_branch}` 分支（Raw / jsDelivr CDN 线路）同步失败"
+                  if is_orphan_branch_failure
+                  else None
+              )
               banner = build_failure_banner(
-                  fail_dual, stage, err_msg, retry_plan["next_retry_dual"], retry_plan["retry_note"], run_url
+                  fail_dual, stage, err_msg, retry_plan["next_retry_dual"], retry_plan["retry_note"], run_url, headline=headline
               )
 
               print(f"Reporting global failure: stage={stage}, next_retry={retry_plan['next_retry_dual']}")
@@ -2398,13 +2495,14 @@ jobs:
               prev_sources = prev_state.get("sources") or {}
               schedule_desc = build_schedule_desc(schedule_ctx) if schedule_ctx.get("interval_display") else "详见工作流参数配置"
 
-              un_published_ids = []
+              retry_target_ids = []
               for src in sources:
                   sid, tag, title = src["id"], src["tag"], src["title"]
-                  if tag in published_tags:
+                  # If orphan branch push failed after Releases succeeded, STILL notify every Release page (Raw/CDN links live there!)
+                  if (not is_orphan_branch_failure) and (tag in published_tags):
                       print(f"  Skipping [{tag}]: already published successfully earlier in this run.")
                       continue
-                  un_published_ids.append(sid)
+                  retry_target_ids.append(sid)
 
                   try:
                       rel_status, rel_data = api_json(f"repos/{gh_repo}/releases/tags/{tag}", gh_token)
@@ -2412,27 +2510,32 @@ jobs:
                           print(f"  Skipping [{tag}]: Release does not exist yet (HTTP {rel_status}).")
                           continue
 
-                      prev_src = prev_sources.get(sid) or {}
-                      if is_prev_state_complete(prev_src) and schedule_ctx.get("interval_display"):
-                          ver_dt = parse_iso_dt(prev_src["version_updated_at_utc"]) or now_utc
-                          ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
-                          st_render = {
-                              **prev_src,
-                              "version_updated_at_utc": ver_utc,
-                              "version_updated_at_local": ver_local,
-                              "version_updated_at_dual": ver_dual,
-                              "last_checked_at_utc": fail_iso_utc,
-                              "last_checked_at_local": fail_local,
-                              "last_checked_at_dual": fail_dual,
-                              "last_check_result": "failed",
-                              "rules": overlay_rule_metadata(src["rules"], prev_src["rules"]),
-                          }
-                          note_body = build_per_source_notes(
-                              gh_repo, release_branch, sources, src, st_render, schedule_desc, failure_banner=banner
-                          )
-                      else:
+                      if is_orphan_branch_failure:
+                          # Preserve the freshly updated Release Notes body, just prepend the branch-sync warning banner
                           existing_body = strip_old_failure_banner(rel_data.get("body") or "")
                           note_body = f"{banner}\n\n{existing_body}".strip() + "\n"
+                      else:
+                          prev_src = prev_sources.get(sid) or {}
+                          if is_prev_state_complete(prev_src) and schedule_ctx.get("interval_display"):
+                              ver_dt = parse_iso_dt(prev_src["version_updated_at_utc"]) or now_utc
+                              ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+                              st_render = {
+                                  **prev_src,
+                                  "version_updated_at_utc": ver_utc,
+                                  "version_updated_at_local": ver_local,
+                                  "version_updated_at_dual": ver_dual,
+                                  "last_checked_at_utc": fail_iso_utc,
+                                  "last_checked_at_local": fail_local,
+                                  "last_checked_at_dual": fail_dual,
+                                  "last_check_result": "failed",
+                                  "rules": overlay_rule_metadata(src["rules"], prev_src["rules"]),
+                              }
+                              note_body = build_per_source_notes(
+                                  gh_repo, release_branch, sources, src, st_render, schedule_desc, failure_banner=banner
+                              )
+                          else:
+                              existing_body = strip_old_failure_banner(rel_data.get("body") or "")
+                              note_body = f"{banner}\n\n{existing_body}".strip() + "\n"
 
                       note_file = notes_dir / f"{tag}.md"
                       note_file.write_text(note_body, encoding="utf-8")
@@ -2468,7 +2571,7 @@ jobs:
                           "next_retry_local": retry_plan["next_retry_local"],
                           "next_retry_dual": retry_plan["next_retry_dual"],
                           "retry_note": retry_plan["retry_note"],
-                          "failed_sources": un_published_ids,
+                          "failed_sources": retry_target_ids,
                           "last_stage": stage,
                           "last_error": err_msg,
                       }
