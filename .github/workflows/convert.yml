@@ -383,6 +383,7 @@ jobs:
           VERSION_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
           MIHOMO_COMPAT_RE = re.compile(r"^mihomo-linux-amd64-compatible-v\d+\.\d+.*\.gz$")
           MIHOMO_STD_RE = re.compile(r"^mihomo-linux-amd64-v\d+\.\d+.*\.gz$")
+          MIHOMO_V1_RE = re.compile(r"^mihomo-linux-amd64-v1-v\d+\.\d+.*\.gz$")
           LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
           ASCII_DOMAIN_RE = re.compile(
               r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$"
@@ -835,15 +836,20 @@ jobs:
               _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
               now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
 
+              ref_q = urllib.parse.quote(release_branch, safe="")
               status, raw_state = api_request(
-                  f"repos/{gh_repo}/contents/state.json?ref={release_branch}",
+                  f"repos/{gh_repo}/contents/state.json?ref={ref_q}",
                   gh_token,
                   accept="application/vnd.github.raw+json",
               )
               prev_state: dict = {}
               if status == 200 and raw_state:
                   try:
-                      prev_state = json.loads(raw_state.decode("utf-8"))
+                      parsed_state = json.loads(raw_state.decode("utf-8"))
+                      if isinstance(parsed_state, dict):
+                          prev_state = parsed_state
+                      else:
+                          print("WARN: Remote state.json is not a JSON object; treating as initial run.")
                   except json.JSONDecodeError:
                       print("WARN: Remote state.json is malformed; treating as initial run.")
 
@@ -863,7 +869,7 @@ jobs:
                       if retry_same_slot:
                           attempts = int(prev_retry.get("attempts") or 0)
                           next_retry_dt = parse_iso_dt(prev_retry.get("next_retry_at_utc"))
-                          exhausted = bool(prev_retry.get("exhausted")) or (attempts > max_retries)
+                          exhausted = (max_retries == 0) or (attempts > max_retries)
                           if exhausted:
                               should_run = False
                               reason = (
@@ -1018,14 +1024,15 @@ jobs:
 
           def fetch_branch_integrity_snapshot(gh_repo: str, release_branch: str, gh_token: str) -> tuple[set[str], dict[str, str]]:
               """Return (all_blob_paths, per_source_checksums_text) from orphan branch using 2 lightweight API calls."""
-              t_status, t_data = api_json(f"repos/{gh_repo}/git/trees/{release_branch}?recursive=1", gh_token)
+              ref_q = urllib.parse.quote(release_branch, safe="")
+              t_status, t_data = api_json(f"repos/{gh_repo}/git/trees/{ref_q}?recursive=1", gh_token)
               if t_status != 200 or not t_data or t_data.get("truncated"):
                   return set(), {}
               blob_paths = {item["path"] for item in t_data.get("tree", []) if item.get("type") == "blob"}
 
               per_src_lines: dict[str, list[str]] = {}
               c_status, raw_global_sha = api_request(
-                  f"repos/{gh_repo}/contents/checksums.sha256?ref={release_branch}",
+                  f"repos/{gh_repo}/contents/checksums.sha256?ref={ref_q}",
                   gh_token,
                   accept="application/vnd.github.raw+json",
               )
@@ -1043,11 +1050,13 @@ jobs:
 
 
           def is_prev_state_complete(prev_src: dict) -> bool:
-              if not prev_src:
+              if not isinstance(prev_src, dict) or not prev_src:
                   return False
               for key in REQUIRED_PREV_FIELDS:
                   if not prev_src.get(key):
                       return False
+              if not isinstance(prev_src.get("rules"), list) or not isinstance(prev_src.get("checksums_sha256"), str):
+                  return False
               return parse_iso_dt(prev_src.get("version_updated_at_utc")) is not None
 
 
@@ -1151,6 +1160,8 @@ jobs:
                               )
                               if sha_status != 200 or remote_sha_bytes.decode("utf-8", "ignore") != prev_src["checksums_sha256"]:
                                   release_intact = False
+                          else:
+                              release_intact = False
 
                       commit_changed = prev_src.get("upstream_commit_sha") != upstream_sha
                       prev_blobs = prev_src.get("source_blobs")
@@ -1244,7 +1255,7 @@ jobs:
           # Stage 2.5: Download Mihomo Binary (only when conversion needed)
           # ==============================================================================
           def select_mihomo_asset_url(assets: list[dict]) -> str | None:
-              for pattern in (MIHOMO_COMPAT_RE, MIHOMO_STD_RE):
+              for pattern in (MIHOMO_COMPAT_RE, MIHOMO_STD_RE, MIHOMO_V1_RE):
                   for asset in assets:
                       name = asset.get("name", "")
                       url = asset.get("browser_download_url", "")
@@ -1439,7 +1450,10 @@ jobs:
               elif "," in line:
                   line = line.split(",", 1)[0].strip()
               line = re.sub(r"\s*-\s*", "-", line)
-              line = line.split()[0].strip("'\"")
+              parts = line.split()
+              if not parts:
+                  return []
+              line = parts[0].strip("'\"")
               m = BRACKET_IP_RE.match(line)
               if m:
                   line = m.group(1)
@@ -1773,9 +1787,15 @@ jobs:
                   }
 
               next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, hb_minute)
-              if next_retry_utc >= next_trigger_dt:
+              clamped = next_retry_utc >= next_trigger_dt
+              if clamped:
                   next_retry_utc = next_trigger_dt
               nr_iso, nr_local, nr_dual = format_dt_pair(next_retry_utc, tz_offset)
+              note = (
+                  f"第 {new_attempts}/{max_retries} 次自动重试（已对齐至下次计划检查时间，恢复成功后自动清除本提示）"
+                  if clamped
+                  else f"第 {new_attempts}/{max_retries} 次自动重试（退避 {delay_h} 小时，恢复成功后自动清除本提示）"
+              )
               return {
                   "attempts": new_attempts,
                   "max_retries": max_retries,
@@ -1784,7 +1804,7 @@ jobs:
                   "next_retry_at_utc": nr_iso,
                   "next_retry_local": nr_local,
                   "next_retry_dual": nr_dual,
-                  "retry_note": f"第 {new_attempts}/{max_retries} 次自动重试（退避 {delay_h} 小时，恢复成功后自动清除本提示）",
+                  "retry_note": note,
               }
 
 
@@ -2422,16 +2442,20 @@ jobs:
 
               any_branch_replace = any(a["needs_branch_replace"] for a in actions)
               if not any_branch_replace:
-                  ok = try_fast_update_orphan_files(
-                      gh_repo,
-                      gh_token,
-                      release_branch,
-                      {
-                          "state.json": (WORK_DIR / "new_state.json").read_text(encoding="utf-8"),
-                          "README.md": (WORK_DIR / "branch_readme.md").read_text(encoding="utf-8"),
-                      },
-                      commit_msg,
-                  )
+                  try:
+                      ok = try_fast_update_orphan_files(
+                          gh_repo,
+                          gh_token,
+                          release_branch,
+                          {
+                              "state.json": (WORK_DIR / "new_state.json").read_text(encoding="utf-8"),
+                              "README.md": (WORK_DIR / "branch_readme.md").read_text(encoding="utf-8"),
+                          },
+                          commit_msg,
+                      )
+                  except Exception as exc:
+                      print(f"WARN: Fast-path failed ({redact_secrets(str(exc))}); falling back to git orphan push...")
+                      ok = False
                   if ok:
                       save_json(PUBLISH_PHASE_FILE, {"phase": "done"})
                       return
@@ -2453,7 +2477,8 @@ jobs:
                   print("All sources built locally; skipping remote branch clone.")
                   publish_dir.mkdir(parents=True, exist_ok=True)
               else:
-                  branch_status, _ = api_json(f"repos/{gh_repo}/branches/{release_branch}", gh_token)
+                  ref_q = urllib.parse.quote(release_branch, safe="")
+                  branch_status, _ = api_json(f"repos/{gh_repo}/branches/{ref_q}", gh_token)
                   if branch_status == 200:
                       print(f"Cloning existing '{release_branch}' branch (--depth 1) to preserve unchanged MRS assets...")
                       run_retry(
@@ -2492,7 +2517,7 @@ jobs:
                   for mrs_file in sorted(sid_dir.glob("*.mrs"), key=lambda p: p.name):
                       digest = hashlib.sha256(mrs_file.read_bytes()).hexdigest()
                       global_lines.append(f"{digest}  {sid}/{mrs_file.name}")
-              (publish_dir / "checksums.sha256").write_text("\n".join(global_lines) + "\n", encoding="utf-8")
+              (publish_dir / "checksums.sha256").write_text("\n".join(global_lines) + ("\n" if global_lines else ""), encoding="utf-8")
 
               shutil.copyfile(WORK_DIR / "new_state.json", publish_dir / "state.json")
               shutil.copyfile(WORK_DIR / "branch_readme.md", publish_dir / "README.md")
@@ -2572,15 +2597,18 @@ jobs:
               now_utc = get_now_utc()
               fail_iso_utc, fail_local, fail_dual = format_dt_pair(now_utc, tz_offset)
 
+              ref_q = urllib.parse.quote(release_branch, safe="")
               if not prev_state:
                   try:
                       st_code, raw_st = api_request(
-                          f"repos/{gh_repo}/contents/state.json?ref={release_branch}",
+                          f"repos/{gh_repo}/contents/state.json?ref={ref_q}",
                           gh_token,
                           accept="application/vnd.github.raw+json",
                       )
                       if st_code == 200 and raw_st:
-                          prev_state = json.loads(raw_st.decode("utf-8"))
+                          parsed_st = json.loads(raw_st.decode("utf-8"))
+                          if isinstance(parsed_st, dict):
+                              prev_state = parsed_st
                   except Exception:
                       prev_state = {}
 
@@ -2647,7 +2675,8 @@ jobs:
               isolated_failed_ids = {str(f["id"]) for f in (partial_pf.get("failed_sources") or []) if f.get("id")}
 
               retry_target_ids = []
-              for src in sources:
+              ordered_sources = sorted(sources, key=lambda s: (bool(s.get("is_latest")), s["tag"]))
+              for src in ordered_sources:
                   sid, tag, title = src["id"], src["tag"], src["title"]
                   prev_src = prev_sources.get(sid) or {}
 
@@ -2707,7 +2736,7 @@ jobs:
               try:
                   file_updates: dict[str, str] = {}
                   readme_status, raw_readme = api_request(
-                      f"repos/{gh_repo}/contents/README.md?ref={release_branch}",
+                      f"repos/{gh_repo}/contents/README.md?ref={ref_q}",
                       gh_token,
                       accept="application/vnd.github.raw+json",
                   )
@@ -2869,7 +2898,9 @@ jobs:
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
         run: |
           set -euo pipefail
-          [ -f work/engine.py ] && python3 work/engine.py report-failure
+          if [ -f work/engine.py ]; then
+            python3 work/engine.py report-failure
+          fi
 
       - name: 10. Verify all sources succeeded
         id: verify
@@ -2890,15 +2921,19 @@ jobs:
           PARTIAL_NEXT_RETRY: ${{ steps.verify.outputs.next_retry_local }}
         run: |
           set -euo pipefail
-          TZ_RAW="${TIMEZONE_OFFSET#UTC}"
-          TZ_RAW="${TZ_RAW#utc}"
+          TZ_RAW="${TIMEZONE_OFFSET//[[:space:]]/}"
+          TZ_RAW="${TZ_RAW#[uU][tT][cC]}"
           TZ_SIGN=""
-          [[ "$TZ_RAW" != -* && "$TZ_RAW" != +* ]] && TZ_SIGN="+"
+          if [[ "$TZ_RAW" != -* && "$TZ_RAW" != +* ]]; then
+            TZ_SIGN="+"
+          fi
           REASON_TEXT="${GATE_REASON:-未完成（前置步骤失败）}"
           if [ "${JOB_STATUS:-}" = "cancelled" ]; then
             REASON_TEXT="任务被手动取消"
-          elif [ "${GATE_OUTCOME:-}" != "success" ]; then
+          elif [ "${GATE_OUTCOME:-}" = "failure" ]; then
             REASON_TEXT="调度门控执行失败（请查看 Step 3 日志）"
+          elif [ "${GATE_OUTCOME:-}" != "success" ]; then
+            REASON_TEXT="前置初始化步骤失败，未进入调度门控"
           fi
           {
             printf '%s\n' '## MRS 定时检查摘要'
