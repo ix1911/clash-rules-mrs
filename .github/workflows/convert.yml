@@ -5,7 +5,7 @@ on:
     # 每小时第 15 分钟触发 1 次轻量心跳（每天 24 次，避开整点 :00/:30 高峰）；
     # 实际检查间隔与起始时间由下方参数控制，未到计划槽位会在几秒内直接跳过；
     # 若某次执行失败，将按退避策略（默认 1h -> 2h -> 4h，上限 3 次）在后续 :15 心跳自动重试
-    - cron: "15 * * * *"
+    - cron: "18 * * * *"
   workflow_dispatch:
     inputs:
       mihomo_version:
@@ -31,7 +31,7 @@ env:
   TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / UTC+8）
   MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3）
   RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
-  HEARTBEAT_MINUTE: '15'                                               # 需与上方 cron 分钟数一致（0~59）
+  HEARTBEAT_MINUTE: '18'                                               # 需与上方 cron 分钟数一致（0~59）
   RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称
   DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}   # 默认 mihomo 版本
 
