@@ -27,7 +27,7 @@ concurrency:
 # ==============================================================================
 env:
   CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}   # 检查周期（小时，范围 1~720，默认 24）
-  START_TIME: ${{ vars.START_TIME || '10:15' }}                    # 起始时间（HH:MM，按下方时区，默认 10:15）
+  START_TIME: ${{ vars.START_TIME || '07:00' }}                    # 起始时间（HH:MM，按下方时区，默认 10:15）
   TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / UTC+8）
   MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3）
   RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
