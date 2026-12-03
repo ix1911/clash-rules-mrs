@@ -317,7 +317,7 @@ jobs:
         run: |
           set -euo pipefail
           cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v16).
+          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v18).
 
           Subcommands:
             schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
@@ -356,6 +356,7 @@ jobs:
           import sys
           import time
           import urllib.error
+          import urllib.parse
           import urllib.request
           from typing import Any
 
@@ -519,6 +520,36 @@ jobs:
               return dt
 
 
+          def iso_dt_equal(a: str | None, b: str | None) -> bool:
+              dt_a = parse_iso_dt(a)
+              dt_b = parse_iso_dt(b)
+              return dt_a is not None and dt_b is not None and dt_a == dt_b
+
+
+          def renormalize_prev_timestamps(prev_src: dict, tz_offset: float, fallback_utc: datetime.datetime) -> dict:
+              """Re-format all cached UTC timestamps in prev_src under current TIMEZONE_OFFSET."""
+              out = dict(prev_src)
+              ver_dt = parse_iso_dt(prev_src.get("version_updated_at_utc")) or fallback_utc
+              ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+              out["version_updated_at_utc"] = ver_utc
+              out["version_updated_at_local"] = ver_local
+              out["version_updated_at_dual"] = ver_dual
+
+              chk_dt = parse_iso_dt(prev_src.get("last_checked_at_utc"))
+              if chk_dt is not None:
+                  c_utc, c_local, c_dual = format_dt_pair(chk_dt, tz_offset)
+                  out["last_checked_at_utc"] = c_utc
+                  out["last_checked_at_local"] = c_local
+                  out["last_checked_at_dual"] = c_dual
+
+              up_dt = parse_iso_dt(prev_src.get("upstream_commit_date_utc"))
+              if up_dt is not None:
+                  u_utc, u_local, _ = format_dt_pair(up_dt, tz_offset)
+                  out["upstream_commit_date_utc"] = u_utc
+                  out["upstream_commit_date_local"] = u_local
+              return out
+
+
           def get_now_utc() -> datetime.datetime:
               now_override = os.environ.get("NOW_UTC_OVERRIDE")
               dt = parse_iso_dt(now_override) if now_override else datetime.datetime.now(datetime.timezone.utc)
@@ -574,6 +605,28 @@ jobs:
               return aligned, delay_h
 
 
+          class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+              """Strip auth/API headers whenever a 3xx redirect crosses hosts (e.g. api.github.com -> objects.githubusercontent.com)."""
+
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+                  if new_req is None:
+                      return None
+                  old_host = urllib.parse.urlsplit(req.full_url).netloc.lower()
+                  new_host = urllib.parse.urlsplit(newurl).netloc.lower()
+                  if old_host != new_host:
+                      for h in list(new_req.headers.keys()):
+                          if h.lower() in ("authorization", "x-github-api-version", "cookie"):
+                              del new_req.headers[h]
+                      for h in list(new_req.unredirected_hdrs.keys()):
+                          if h.lower() in ("authorization", "x-github-api-version", "cookie"):
+                              del new_req.unredirected_hdrs[h]
+                  return new_req
+
+
+          _HTTP_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
           def api_request(
               path_or_url: str,
               token: str,
@@ -598,7 +651,7 @@ jobs:
               for attempt in range(1, 4):
                   req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
                   try:
-                      with urllib.request.urlopen(req, timeout=timeout) as resp:
+                      with _HTTP_OPENER.open(req, timeout=timeout) as resp:
                           return resp.status, resp.read()
                   except urllib.error.HTTPError as exc:
                       if exc.code == 404 and method == "GET":
@@ -806,10 +859,7 @@ jobs:
               target_source_ids: list[str] = []  # empty means check ALL sources
 
               if event_name == "schedule":
-                  if prev_slot_dt is None:
-                      should_run = True
-                      reason = "首次运行（尚无历史检查记录），立即执行检查"
-                  elif current_slot > prev_slot_dt:
+                  if prev_slot_dt is None or current_slot > prev_slot_dt:
                       if retry_same_slot:
                           attempts = int(prev_retry.get("attempts") or 0)
                           next_retry_dt = parse_iso_dt(prev_retry.get("next_retry_at_utc"))
@@ -838,6 +888,9 @@ jobs:
                                   f"执行槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 第 {attempts}/{max_retries} 次自动重试"
                                   f"{scope_str}"
                               )
+                      elif prev_slot_dt is None:
+                          should_run = True
+                          reason = "首次运行（尚无历史检查记录），立即执行检查"
                       else:
                           should_run = True
                           reason = f"已到达计划检查槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label})"
@@ -1026,7 +1079,7 @@ jobs:
                   cfg_fp = compute_config_fingerprint(src)
                   prev_complete = is_prev_state_complete(prev_src)
 
-                  if target_ids and (sid not in target_ids) and prev_complete and prev_src.get("last_completed_slot") == current_slot_iso:
+                  if target_ids and (sid not in target_ids) and prev_complete and iso_dt_equal(prev_src.get("last_completed_slot"), current_slot_iso):
                       print(f"[{sid}] already completed in current slot {current_slot_iso}; skipping in targeted retry.")
                       plan_sources.append({
                           **src,
@@ -1309,8 +1362,13 @@ jobs:
           def preprocess_plain_domain(src: pathlib.Path, dst: pathlib.Path) -> tuple[int, int, list[str]]:
               seen, skipped, samples = set(), 0, []
               for raw_line in src.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
-                  line = raw_line.split("#", 1)[0].strip().strip("'\"").lower()
+                  line = raw_line.split("#", 1)[0].strip()
                   if not line:
+                      continue
+                  if line.startswith("- "):
+                      line = line[2:].strip()
+                  line = line.strip("'\"").lower()
+                  if not line or line == "payload:":
                       continue
                   if line.startswith("+."):
                       prefix, raw_dom = "+.", line[2:]
@@ -1380,6 +1438,7 @@ jobs:
                   line = line[3:].strip()
               elif "," in line:
                   line = line.split(",", 1)[0].strip()
+              line = re.sub(r"\s*-\s*", "-", line)
               line = line.split()[0].strip("'\"")
               m = BRACKET_IP_RE.match(line)
               if m:
@@ -1406,7 +1465,8 @@ jobs:
           def preprocess_plain_ip(src: pathlib.Path, dst: pathlib.Path) -> tuple[int, int, list[str]]:
               v4_nets, v6_nets, skipped, samples = [], [], 0, []
               for raw_line in src.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
-                  if not raw_line.split("#", 1)[0].strip():
+                  cleaned_line = raw_line.split("#", 1)[0].strip()
+                  if not cleaned_line or cleaned_line.lower() == "payload:":
                       continue
                   nets = parse_ip_entry(raw_line)
                   if not nets:
@@ -1648,6 +1708,8 @@ jobs:
                   return f"已于 **{checked}** 检测到远端资产缺失或异常，**已自动重建并补齐 MRS 资产**，当前版本日期为：**{ver_dual}**"
               if code == "commit_no_mrs_change":
                   return f"已于 **{checked}** 检查了上游（上游有新提交，但规则内容无变更，跳过资产重传），当前版本日期仍为：**{ver_dual}**"
+              if code == "rebuilt_no_mrs_change":
+                  return f"已于 **{checked}** 按最新内核/配置重新校验，**MRS 规则内容无变更**（跳过资产重传），当前版本日期仍为：**{ver_dual}**"
               return f"已于 **{checked}** 检查了上游，**无变更**（跳过转换），当前版本日期为：**{ver_dual}**"
 
 
@@ -1850,13 +1912,8 @@ jobs:
                   conv = converted.get(sid)
 
                   if src.get("skipped_in_retry"):
-                      ver_dt = parse_iso_dt(prev["version_updated_at_utc"]) or now_utc_dt
-                      ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
                       st_keep = {
-                          **prev,
-                          "version_updated_at_utc": ver_utc,
-                          "version_updated_at_local": ver_local,
-                          "version_updated_at_dual": ver_dual,
+                          **renormalize_prev_timestamps(prev, tz_offset, now_utc_dt),
                           "rules": overlay_rule_metadata(src["rules"], prev["rules"]),
                       }
                       new_sources_state[sid] = st_keep
@@ -1892,13 +1949,8 @@ jobs:
                           run_url,
                       )
                       if is_prev_state_complete(prev):
-                          ver_dt = parse_iso_dt(prev["version_updated_at_utc"]) or now_utc_dt
-                          ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
                           st_fail = {
-                              **prev,
-                              "version_updated_at_utc": ver_utc,
-                              "version_updated_at_local": ver_local,
-                              "version_updated_at_dual": ver_dual,
+                              **renormalize_prev_timestamps(prev, tz_offset, now_utc_dt),
                               "last_checked_at_utc": now_utc,
                               "last_checked_at_local": now_local,
                               "last_checked_at_dual": now_dual,
@@ -1972,7 +2024,7 @@ jobs:
                           check_result = "healed"
                           ver_utc_raw = prev.get("version_updated_at_utc") or now_utc
                       else:
-                          check_result = "commit_no_mrs_change"
+                          check_result = "commit_no_mrs_change" if src.get("commit_changed") else "rebuilt_no_mrs_change"
                           ver_utc_raw = prev.get("version_updated_at_utc") or now_utc
                       rules_data, mihomo_ver, checksums_text = conv["rules"], conv["mihomo_version"], new_sha
                   else:
@@ -2029,7 +2081,7 @@ jobs:
 
               if failed_sources:
                   global_last_slot = schedule_ctx.get("prev_slot_iso")
-                  retry_obj = {
+                  retry_display = {
                       "slot": current_slot_iso,
                       "attempts": retry_plan["attempts"],
                       "max_retries": retry_plan["max_retries"],
@@ -2042,8 +2094,11 @@ jobs:
                       "last_stage": failed_sources[0]["stage"],
                       "last_error": redact_secrets(failed_sources[0]["error"] or ""),
                   }
+                  # Only persist active retry state when current slot is still due; extra manual runs after slot completion leave schedule.retry clean
+                  retry_obj = retry_display if schedule_ctx.get("slot_is_due", True) else None
               else:
                   global_last_slot = schedule_ctx["effective_slot_iso"]
+                  retry_display = None
                   retry_obj = None
 
               new_state = {
@@ -2065,20 +2120,20 @@ jobs:
               save_json(WORK_DIR / "publish_actions.json", publish_actions)
               save_json(WORK_DIR / "partial_failures.json", {
                   "failed_sources": failed_sources,
-                  "retry": retry_obj,
+                  "retry": retry_display,
               })
 
               total_mrs = sum(1 for st in new_sources_state.values() for r in st.get("rules", []) if r.get("status") == "ok")
               master = ["# Loyalsoldier Rules (MRS)", ""]
-              if failed_sources and retry_obj:
+              if failed_sources and retry_display:
                   failed_names = "、".join(f"`{f['id']}`" for f in failed_sources)
                   master.extend([
                       build_failure_banner(
                           now_dual,
                           failed_sources[0]["stage"],
                           f"部分来源失败（{failed_names}）：{failed_sources[0]['error']}",
-                          retry_obj["next_retry_dual"],
-                          retry_obj["retry_note"],
+                          retry_display["next_retry_dual"],
+                          retry_display["retry_note"],
                           run_url,
                       ),
                       "",
@@ -2100,6 +2155,7 @@ jobs:
                   "updated": "已更新并发布",
                   "healed": "已自动修复并同步",
                   "commit_no_mrs_change": "上游有提交，MRS 无变更",
+                  "rebuilt_no_mrs_change": "已重新校验，MRS 无变更",
                   "no_change": "无变更（跳过转换）",
                   "failed": "⚠️ 检查/转换失败（待重试）",
               }
@@ -2441,15 +2497,16 @@ jobs:
               shutil.copyfile(WORK_DIR / "new_state.json", publish_dir / "state.json")
               shutil.copyfile(WORK_DIR / "branch_readme.md", publish_dir / "README.md")
 
-              subprocess.run(["git", "init", "-b", release_branch], cwd=publish_dir, check=True)
-              subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=publish_dir, check=True)
+              subprocess.run(["git", "init", "-b", release_branch], cwd=publish_dir, check=True, timeout=60)
+              subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=publish_dir, check=True, timeout=60)
               subprocess.run(
                   ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
                   cwd=publish_dir,
                   check=True,
+                  timeout=60,
               )
-              subprocess.run(["git", "add", "-A"], cwd=publish_dir, check=True)
-              subprocess.run(["git", "commit", "-m", commit_msg], cwd=publish_dir, check=True)
+              subprocess.run(["git", "add", "-A"], cwd=publish_dir, check=True, timeout=60)
+              subprocess.run(["git", "commit", "-m", commit_msg], cwd=publish_dir, check=True, timeout=60)
               run_retry(
                   ["git", "-C", str(publish_dir), "push", "--force", remote_url, f"{release_branch}:{release_branch}"],
                   env=git_env,
@@ -2515,6 +2572,19 @@ jobs:
               now_utc = get_now_utc()
               fail_iso_utc, fail_local, fail_dual = format_dt_pair(now_utc, tz_offset)
 
+              if not prev_state:
+                  try:
+                      st_code, raw_st = api_request(
+                          f"repos/{gh_repo}/contents/state.json?ref={release_branch}",
+                          gh_token,
+                          accept="application/vnd.github.raw+json",
+                      )
+                      if st_code == 200 and raw_st:
+                          prev_state = json.loads(raw_st.decode("utf-8"))
+                  except Exception:
+                      prev_state = {}
+
+              can_persist_retry_slot = True
               if not schedule_ctx:
                   try:
                       max_r = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
@@ -2524,14 +2594,31 @@ jobs:
                       bo = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "1,2,4"))
                   except ValueError:
                       bo = [1, 2, 4]
+                  try:
+                      iv_h = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
+                      sh, sm = parse_start_time(os.environ.get("START_TIME", "07:00"))
+                      c_slot, n_slot = compute_slots(now_utc, iv_h, sh, sm, tz_offset)
+                      c_slot_iso = c_slot.isoformat()
+                      n_trig_iso = align_to_heartbeat_utc(n_slot, hb_minute, allow_early_grace=True).strftime("%Y-%m-%dT%H:%M:%SZ")
+                      prev_sched_blk = prev_state.get("schedule") or {}
+                      prev_slot_dt_fb = parse_iso_dt(prev_sched_blk.get("last_checked_slot"))
+                      slot_due_fb = (prev_slot_dt_fb is None) or (c_slot > prev_slot_dt_fb)
+                      prev_retry_blk = prev_sched_blk.get("retry") or {}
+                      prev_attempts_val = int(prev_retry_blk.get("attempts") or 0) if iso_dt_equal(prev_retry_blk.get("slot"), c_slot_iso) else 0
+                  except Exception:
+                      can_persist_retry_slot = False
+                      slot_due_fb = True
+                      c_slot_iso = None
+                      n_trig_iso = align_to_heartbeat_utc(now_utc + datetime.timedelta(hours=24), hb_minute).strftime("%Y-%m-%dT%H:%M:%SZ")
+                      prev_attempts_val = 0
                   schedule_ctx = {
-                      "slot_is_due": True,
-                      "prev_retry_attempts": 0,
+                      "slot_is_due": slot_due_fb,
+                      "prev_retry_attempts": prev_attempts_val,
                       "max_retries": max_r,
                       "backoff_hours": bo,
                       "heartbeat_minute": hb_minute,
-                      "current_slot_iso": fail_iso_utc,
-                      "next_trigger_utc": align_to_heartbeat_utc(now_utc + datetime.timedelta(hours=24), hb_minute).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "current_slot_iso": c_slot_iso,
+                      "next_trigger_utc": n_trig_iso,
                   }
 
               retry_plan = compute_retry_plan(now_utc, schedule_ctx, tz_offset)
@@ -2556,6 +2643,9 @@ jobs:
               target_ids = set(schedule_ctx.get("target_source_ids") or [])
               current_slot_iso = schedule_ctx.get("current_slot_iso")
 
+              partial_pf = load_json(WORK_DIR / "partial_failures.json", default={}) or {}
+              isolated_failed_ids = {str(f["id"]) for f in (partial_pf.get("failed_sources") or []) if f.get("id")}
+
               retry_target_ids = []
               for src in sources:
                   sid, tag, title = src["id"], src["tag"], src["title"]
@@ -2563,10 +2653,15 @@ jobs:
 
                   if not is_orphan_branch_failure:
                       if tag in published_tags:
-                          print(f"  Skipping [{tag}]: already published successfully earlier in this run.")
+                          # Keep isolated failed sources in retry_target_ids even if their failure banner was already written
+                          if sid in isolated_failed_ids:
+                              retry_target_ids.append(sid)
+                              print(f"  Keeping [{tag}] in retry queue (failure banner already written earlier in this run).")
+                          else:
+                              print(f"  Skipping [{tag}]: already published successfully earlier in this run.")
                           continue
                       # Do NOT pollute sources that already completed in the current slot during a targeted retry!
-                      if target_ids and (sid not in target_ids) and is_prev_state_complete(prev_src) and prev_src.get("last_completed_slot") == current_slot_iso:
+                      if target_ids and (sid not in target_ids) and is_prev_state_complete(prev_src) and iso_dt_equal(prev_src.get("last_completed_slot"), current_slot_iso):
                           print(f"  Skipping [{tag}]: already completed in current slot {current_slot_iso}.")
                           continue
 
@@ -2583,13 +2678,8 @@ jobs:
                           note_body = f"{banner}\n\n{existing_body}".strip() + "\n"
                       else:
                           if is_prev_state_complete(prev_src) and schedule_ctx.get("interval_display"):
-                              ver_dt = parse_iso_dt(prev_src["version_updated_at_utc"]) or now_utc
-                              ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
                               st_render = {
-                                  **prev_src,
-                                  "version_updated_at_utc": ver_utc,
-                                  "version_updated_at_local": ver_local,
-                                  "version_updated_at_dual": ver_dual,
+                                  **renormalize_prev_timestamps(prev_src, tz_offset, now_utc),
                                   "last_checked_at_utc": fail_iso_utc,
                                   "last_checked_at_local": fail_local,
                                   "last_checked_at_dual": fail_dual,
@@ -2625,7 +2715,7 @@ jobs:
                       existing_readme = strip_old_failure_banner(raw_readme.decode("utf-8", "ignore"))
                       file_updates["README.md"] = f"{banner}\n\n{existing_readme}".strip() + "\n"
 
-                  if prev_state and schedule_ctx.get("slot_is_due", True):
+                  if prev_state and schedule_ctx.get("slot_is_due", True) and can_persist_retry_slot and current_slot_iso:
                       updated_state = json.loads(json.dumps(prev_state))
                       sched_block = updated_state.setdefault("schedule", {})
                       sched_block["retry"] = {
@@ -2653,6 +2743,9 @@ jobs:
                       )
               except Exception as exc:
                   print(f"  WARN: Could not update orphan branch with failure state: {redact_secrets(str(exc))}", file=sys.stderr)
+
+              # Write clean failure summary for Step 11 so stale pre-publish branch_readme.md is never shown
+              (WORK_DIR / "failure_summary.md").write_text(banner + "\n", encoding="utf-8")
 
               write_github_output({
                   "next_retry_local": retry_plan["next_retry_local"],
@@ -2825,7 +2918,9 @@ jobs:
               printf -- '- **下次兜底心跳：** %s\n' "$NEXT_SLOT"
             fi
             printf '\n'
-            if [ "${SHOULD_RUN:-false}" = "true" ] && [ -f work/branch_readme.md ]; then
+            if [ -f work/failure_summary.md ]; then
+              cat work/failure_summary.md
+            elif [ "${SHOULD_RUN:-false}" = "true" ] && [ -f work/branch_readme.md ]; then
               cat work/branch_readme.md
             fi
           } >> "$GITHUB_STEP_SUMMARY"
