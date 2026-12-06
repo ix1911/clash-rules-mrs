@@ -123,6 +123,14 @@ jobs:
                   "desc": "GFWList 域名列表"
                 },
                 {
+                  "out": "greatfire",
+                  "src_name": "greatfire.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/greatfire.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "GreatFire 域名列表"
+                },
+                {
                   "out": "tld-not-cn",
                   "src_name": "tld-not-cn.txt",
                   "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/tld-not-cn.txt",
@@ -1674,7 +1682,7 @@ jobs:
               return [
                   f"- **GitHub Releases 直链（走代理首选，实时更新）：** https://github.com/{gh_repo}/releases/download/{tag}/{sample}",
                   f"- **GitHub Raw 直链（与孤儿分支强一致，实时更新）：** https://raw.githubusercontent.com/{gh_repo}/{release_branch}/{sid}/{sample}",
-                  f"- **jsDelivr CDN 线路（直连友好，存在约 12 小时缓存）：** https://cdn.jsdelivr.net/gh/{gh_repo}@{release_branch}/{sid}/{sample}",
+                  f"- **jsDelivr CDN 线路（直连友好，发布后自动触发增量缓存刷新）：** https://cdn.jsdelivr.net/gh/{gh_repo}@{release_branch}/{sid}/{sample}",
               ]
 
 
@@ -2425,6 +2433,35 @@ jobs:
               return env
 
 
+          def purge_jsdelivr_cache(gh_repo: str, release_branch: str, rel_paths: list[str]) -> None:
+              """Best-effort incremental jsDelivr CDN cache purge for updated branch files (never fails job)."""
+              unique_paths = sorted({p.lstrip("/") for p in rel_paths if p})
+              if not unique_paths:
+                  return
+              branch_q = urllib.parse.quote(release_branch, safe="")
+              print(f"Purging jsDelivr CDN cache for {len(unique_paths)} updated file(s)...")
+
+              def _purge_one(rel_path: str) -> tuple[str, bool, str]:
+                  path_q = urllib.parse.quote(rel_path, safe="/")
+                  url = f"https://purge.jsdelivr.net/gh/{gh_repo}@{branch_q}/{path_q}"
+                  req = urllib.request.Request(url, headers={"User-Agent": "clash-rules-mrs-workflow"}, method="GET")
+                  try:
+                      with urllib.request.urlopen(req, timeout=10) as resp:
+                          return rel_path, (200 <= resp.status < 300), f"HTTP {resp.status}"
+                  except Exception as exc:
+                      return rel_path, False, str(exc)
+
+              ok_cnt, fail_cnt = 0, 0
+              with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                  for rel_path, ok, detail in pool.map(_purge_one, unique_paths):
+                      if ok:
+                          ok_cnt += 1
+                      else:
+                          fail_cnt += 1
+                          print(f"  WARN: jsDelivr purge failed for {rel_path}: {detail}")
+              print(f"jsDelivr CDN purge finished: {ok_cnt} ok, {fail_cnt} failed (non-blocking).")
+
+
           def sync_orphan_branch(gh_repo: str, gh_token: str, release_branch: str, actions: list[dict]) -> None:
               save_json(PUBLISH_PHASE_FILE, {"phase": "orphan_branch"})
               schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
@@ -2538,6 +2575,21 @@ jobs:
               )
               save_json(PUBLISH_PHASE_FILE, {"phase": "done"})
               print(f"Published single orphan commit to '{release_branch}' branch.")
+
+              purge_paths: list[str] = []
+              for act in actions:
+                  if not act.get("needs_branch_replace"):
+                      continue
+                  sid = act["id"]
+                  sid_dir = publish_dir / sid
+                  if sid_dir.exists():
+                      for mrs_file in sorted(sid_dir.glob("*.mrs"), key=lambda p: p.name):
+                          purge_paths.append(f"{sid}/{mrs_file.name}")
+                      if (sid_dir / "checksums.sha256").exists():
+                          purge_paths.append(f"{sid}/checksums.sha256")
+              if purge_paths:
+                  purge_paths.extend(["checksums.sha256", "README.md"])
+                  purge_jsdelivr_cache(gh_repo, release_branch, purge_paths)
 
 
           def cmd_publish() -> None:
