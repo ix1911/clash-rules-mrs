@@ -1,10 +1,45 @@
+# ==============================================================================
+# Convert Loyalsoldier Rules to MRS — Workflow Version: v19
+# ==============================================================================
+# 核心架构：单文件模块化工作流 | 三来源独立 Release + release 孤儿分支双通道同步
+# 调度协同：START_TIME（默认 07:00）已完全参数化，推荐搭配外部 cron-job.org 在
+#           07:07 准点触发，内置每小时 :18 心跳负责漏跑兜底与 1h->2h->4h 退避重试
+# ==============================================================================
 name: Convert Loyalsoldier Rules to MRS
+run-name: "Convert Loyalsoldier Rules to MRS [v19] · ${{ github.event_name }}"
+
+# ==============================================================================
+# 【参数配置区（置于文件最前端，便于一目了然调整）】
+# 支持直接修改下方默认值，或在仓库 Settings -> Secrets and variables -> Actions -> Variables
+# 中创建同名变量覆盖（网页端 Variables 优先级高于此处默认值）
+# ==============================================================================
+env:
+  # ── 1. 核心时间划定参数（07:00 槽位起算点，已完全参数化）─────────────────────
+  # 说明：
+  #   - 划定每日/每周期检查槽位的起算时间，格式 HH:MM（按下方 TIMEZONE_OFFSET 时区计算）。
+  #   - 默认 07:00 (UTC+8)：三大上游（v2ray-rules-dat 06:00、clash-rules 06:30）均已构建完毕。
+  #   - 与外部 cron-job.org 配合：请将外部定时设在 START_TIME 之后、HEARTBEAT_MINUTE 之前
+  #     （例如 START_TIME='07:00' -> 外部设 07:07 -> 内置心跳在 07:18 自动检测到已完成并秒级跳过）。
+  #   - 若改为每 8 小时检查（CHECK_INTERVAL_HOURS='8'、START_TIME='01:00'），则理论槽位为
+  #     01:00 / 09:00 / 17:00，内置兜底心跳将在 01:18 / 09:18 / 17:18 自动对齐。
+  START_TIME: ${{ vars.START_TIME || '07:00' }}                    # 每日/周期检查起算时间（HH:MM，默认 07:00）
+  CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}   # 检查周期（小时，合法范围 1~720，默认 24）
+  TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / 5.5 / UTC+8，默认 8）
+  HEARTBEAT_MINUTE: '18'                                               # 内置兜底心跳分钟数（0~59，必须与下方 cron 分钟数一致）
+
+  # ── 2. 显式版本号、失败重试退避与发布目标参数 ───────────────────────────────
+  WORKFLOW_VERSION: 'v19'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）
+  MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3；填 0 关闭自动重试）
+  RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
+  RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称（Raw / jsDelivr CDN 线路与 state.json 持久化）
+  DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}   # 默认 Mihomo 内核版本（手动运行留空时自动沿用此项）
 
 on:
   schedule:
     # 每小时第 18 分钟触发 1 次轻量心跳（每天 24 次，避开整点 :00/:15/:30 高峰）；
-    # 实际检查间隔与起始时间由下方参数控制，未到计划槽位会在几秒内直接跳过；
-    # 若外部调度漏跑或执行失败，将按退避策略（默认 1h -> 2h -> 4h，上限 3 次）在后续 :18 心跳自动补跑重试
+    # 注意：此处分钟数（18）必须与上方 env.HEARTBEAT_MINUTE 保持一致！
+    # 若外部 cron-job.org 在 07:07 已跑完今日 07:00 槽位，则 07:18 及当天其余心跳秒级跳过；
+    # 若外部漏跑或执行失败，将在 :18 心跳自动兜底补跑并按 1h -> 2h -> 4h（上限 3 次）退避重试。
     - cron: "18 * * * *"
   workflow_dispatch:
     inputs:
@@ -19,21 +54,6 @@ permissions:
 concurrency:
   group: convert-mrs
   cancel-in-progress: false
-
-# ==============================================================================
-# 参数配置区（可直接修改此处，或在仓库 Settings -> Secrets and variables -> Actions -> Variables 中设置同名变量覆盖）
-# 默认周期起算点为 07:00 (UTC+8)：三大上游（06:00/06:30）已构建完毕；搭配外部 cron-job.org 07:07 准点触发，内置 :18 心跳自动兜底与重试
-# 示例：每 8 小时检查一次、起始时间 01:00 (UTC+8) -> 理论槽位 01:00/09:00/17:00，内置心跳在 01:18/09:18/17:18 自动兜底
-# ==============================================================================
-env:
-  CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}   # 检查周期（小时，范围 1~720，默认 24）
-  START_TIME: ${{ vars.START_TIME || '07:00' }}                    # 起始时间（HH:MM，按下方时区，默认 07:00）
-  TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / UTC+8）
-  MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3）
-  RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
-  HEARTBEAT_MINUTE: '18'                                               # 需与上方 cron 分钟数一致（0~59）
-  RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称
-  DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}   # 默认 mihomo 版本
 
 jobs:
   convert:
@@ -121,14 +141,6 @@ jobs:
                   "behavior": "domain",
                   "mode": "clash_yaml",
                   "desc": "GFWList 域名列表"
-                },
-                {
-                  "out": "greatfire",
-                  "src_name": "greatfire.txt",
-                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/greatfire.txt",
-                  "behavior": "domain",
-                  "mode": "clash_yaml",
-                  "desc": "GreatFire 域名列表"
                 },
                 {
                   "out": "tld-not-cn",
@@ -321,11 +333,11 @@ jobs:
           ]
           SOURCES_JSON_EOF
 
-      - name: 2. Init modular pipeline engine
+      - name: 2. Init modular pipeline engine (v19)
         run: |
           set -euo pipefail
           cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v18).
+          """Self-contained modular pipeline engine for Loyalsoldier MRS rules (v19).
 
           Subcommands:
             schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
@@ -377,6 +389,11 @@ jobs:
           PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
           PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
 
+          DEFAULT_WORKFLOW_VERSION = "v19"
+          DEFAULT_START_TIME = "07:00"
+          DEFAULT_HEARTBEAT_MINUTE = "18"
+
+          WORKFLOW_VERSION = os.environ.get("WORKFLOW_VERSION", DEFAULT_WORKFLOW_VERSION).strip() or DEFAULT_WORKFLOW_VERSION
           API_BASE = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
           EARLY_GRACE_SECONDS = 120   # Allow up to 2 minutes early cron firing to hit the exact slot
 
@@ -391,7 +408,6 @@ jobs:
           VERSION_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
           MIHOMO_COMPAT_RE = re.compile(r"^mihomo-linux-amd64-compatible-v\d+\.\d+.*\.gz$")
           MIHOMO_STD_RE = re.compile(r"^mihomo-linux-amd64-v\d+\.\d+.*\.gz$")
-          MIHOMO_V1_RE = re.compile(r"^mihomo-linux-amd64-v1-v\d+\.\d+.*\.gz$")
           LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
           ASCII_DOMAIN_RE = re.compile(
               r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$"
@@ -435,7 +451,9 @@ jobs:
 
 
           def parse_heartbeat_minute(raw: str | None = None, *, fallback_on_error: bool = False) -> int:
-              val_str = (os.environ.get("HEARTBEAT_MINUTE", "18") if raw is None else raw).strip() or "18"
+              val_str = (
+                  os.environ.get("HEARTBEAT_MINUTE", DEFAULT_HEARTBEAT_MINUTE) if raw is None else raw
+              ).strip() or DEFAULT_HEARTBEAT_MINUTE
               try:
                   m = int(val_str)
                   if not (0 <= m <= 59):
@@ -443,7 +461,7 @@ jobs:
                   return m
               except ValueError as exc:
                   if fallback_on_error:
-                      return 18
+                      return int(DEFAULT_HEARTBEAT_MINUTE)
                   raise ValueError(f"Invalid HEARTBEAT_MINUTE '{val_str}', expected integer 0..59") from exc
 
 
@@ -650,7 +668,7 @@ jobs:
                   "Authorization": f"Bearer {token}",
                   "Accept": accept,
                   "X-GitHub-Api-Version": "2022-11-28",
-                  "User-Agent": "clash-rules-mrs-workflow",
+                  "User-Agent": f"clash-rules-mrs-workflow/{WORKFLOW_VERSION}",
               }
               data_bytes = None
               if body is not None:
@@ -694,7 +712,11 @@ jobs:
               status, data = api_request(path_or_url, token, method=method, body=body, accept="application/vnd.github+json")
               if status == 404 or not data:
                   return status, None
-              return status, json.loads(data.decode("utf-8"))
+              try:
+                  return status, json.loads(data.decode("utf-8"))
+              except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                  preview = data[:200].decode("utf-8", "ignore")
+                  raise RuntimeError(f"GitHub API {method} invalid JSON (HTTP {status}) for {path_or_url}: {preview}") from exc
 
 
           def list_release_assets(gh_repo: str, rel_data: dict | None, gh_token: str) -> list[dict]:
@@ -831,7 +853,7 @@ jobs:
 
               hb_minute = parse_heartbeat_minute()
               interval_hours = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
-              start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", "07:00"))
+              start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", DEFAULT_START_TIME))
               start_time_norm = f"{start_hour:02d}:{start_minute:02d}"
               tz_offset = parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
               tz_label = format_tz_label(tz_offset)
@@ -844,20 +866,15 @@ jobs:
               _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
               now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
 
-              ref_q = urllib.parse.quote(release_branch, safe="")
               status, raw_state = api_request(
-                  f"repos/{gh_repo}/contents/state.json?ref={ref_q}",
+                  f"repos/{gh_repo}/contents/state.json?ref={release_branch}",
                   gh_token,
                   accept="application/vnd.github.raw+json",
               )
               prev_state: dict = {}
               if status == 200 and raw_state:
                   try:
-                      parsed_state = json.loads(raw_state.decode("utf-8"))
-                      if isinstance(parsed_state, dict):
-                          prev_state = parsed_state
-                      else:
-                          print("WARN: Remote state.json is not a JSON object; treating as initial run.")
+                      prev_state = json.loads(raw_state.decode("utf-8"))
                   except json.JSONDecodeError:
                       print("WARN: Remote state.json is malformed; treating as initial run.")
 
@@ -877,7 +894,7 @@ jobs:
                       if retry_same_slot:
                           attempts = int(prev_retry.get("attempts") or 0)
                           next_retry_dt = parse_iso_dt(prev_retry.get("next_retry_at_utc"))
-                          exhausted = (max_retries == 0) or (attempts > max_retries)
+                          exhausted = bool(prev_retry.get("exhausted")) or (attempts > max_retries)
                           if exhausted:
                               should_run = False
                               reason = (
@@ -924,6 +941,7 @@ jobs:
 
               interval_display = str(int(interval_hours)) if interval_hours.is_integer() else f"{interval_hours:g}"
               schedule_ctx = {
+                  "workflow_version": WORKFLOW_VERSION,
                   "should_run": should_run,
                   "slot_is_due": slot_is_due,
                   "retry_attempt_active": retry_attempt_active,
@@ -957,6 +975,7 @@ jobs:
               save_json(WORK_DIR / "prev_state.json", prev_state)
               save_json(WORK_DIR / "schedule_ctx.json", schedule_ctx)
 
+              print(f"Workflow ver:    {WORKFLOW_VERSION}")
               print(f"Schedule config: every {interval_display}h starting at {start_time_norm} ({tz_label}), hb=:{hb_minute:02d}, max_retries={max_retries}, backoff={backoff_hours}h")
               print(f"Current time:    {now_dual_str}")
               print(f"Current slot:    {schedule_ctx['current_slot_local']} | Next trigger: {next_trigger_local}")
@@ -967,19 +986,61 @@ jobs:
                   "should_run": "true" if should_run else "false",
                   "reason": reason,
                   "next_slot_local": next_trigger_local,
+                  "timezone_label": tz_label,
+                  "workflow_version": WORKFLOW_VERSION,
               })
 
 
           # ==============================================================================
           # Stage 2: Fault-Isolated Upstream Commit, .txt Blob Diff & Asset Integrity
           # ==============================================================================
+          SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+          def validate_sources_config(sources: list[dict]) -> None:
+              if not isinstance(sources, list) or not sources:
+                  raise RuntimeError("sources.json must be a non-empty list")
+              seen_ids: set[str] = set()
+              seen_tags: set[str] = set()
+              for src in sources:
+                  sid = str(src.get("id", ""))
+                  tag = str(src.get("tag", ""))
+                  if not SAFE_ID_RE.fullmatch(sid) or sid in (".", ".."):
+                      raise RuntimeError(f"Unsafe or invalid source id: '{sid}'")
+                  if not SAFE_ID_RE.fullmatch(tag) or tag in (".", ".."):
+                      raise RuntimeError(f"Unsafe or invalid source tag: '{tag}'")
+                  if sid in seen_ids:
+                      raise RuntimeError(f"Duplicate source id in sources.json: '{sid}'")
+                  if tag in seen_tags:
+                      raise RuntimeError(f"Duplicate release tag in sources.json: '{tag}'")
+                  seen_ids.add(sid)
+                  seen_tags.add(tag)
+                  rules = src.get("rules")
+                  if not isinstance(rules, list) or not rules:
+                      raise RuntimeError(f"Source '{sid}' has no rules configured")
+                  seen_outs: set[str] = set()
+                  for r in rules:
+                      out_stem = str(r.get("out", ""))
+                      if not SAFE_ID_RE.fullmatch(out_stem) or out_stem in (".", ".."):
+                          raise RuntimeError(f"Unsafe rule out name '{out_stem}' in source '{sid}'")
+                      if out_stem in seen_outs:
+                          raise RuntimeError(f"Duplicate rule out name '{out_stem}' in source '{sid}'")
+                      seen_outs.add(out_stem)
+
+
           def compute_config_fingerprint(source: dict) -> str:
               rule_specs = [
                   {"out": r["out"], "url": r["url"], "behavior": r["behavior"], "mode": r["mode"], "allow_empty": bool(r.get("allow_empty", False))}
                   for r in source["rules"]
               ]
               payload = json.dumps(
-                  {"rules": rule_specs, "tag": source["tag"], "id": source["id"]},
+                  {
+                      "rules": rule_specs,
+                      "tag": source["tag"],
+                      "id": source["id"],
+                      "upstream_repo": source.get("upstream_repo", ""),
+                      "upstream_branch": source.get("upstream_branch", ""),
+                  },
                   sort_keys=True,
                   ensure_ascii=False,
               ).encode("utf-8")
@@ -1032,15 +1093,14 @@ jobs:
 
           def fetch_branch_integrity_snapshot(gh_repo: str, release_branch: str, gh_token: str) -> tuple[set[str], dict[str, str]]:
               """Return (all_blob_paths, per_source_checksums_text) from orphan branch using 2 lightweight API calls."""
-              ref_q = urllib.parse.quote(release_branch, safe="")
-              t_status, t_data = api_json(f"repos/{gh_repo}/git/trees/{ref_q}?recursive=1", gh_token)
+              t_status, t_data = api_json(f"repos/{gh_repo}/git/trees/{release_branch}?recursive=1", gh_token)
               if t_status != 200 or not t_data or t_data.get("truncated"):
                   return set(), {}
               blob_paths = {item["path"] for item in t_data.get("tree", []) if item.get("type") == "blob"}
 
               per_src_lines: dict[str, list[str]] = {}
               c_status, raw_global_sha = api_request(
-                  f"repos/{gh_repo}/contents/checksums.sha256?ref={ref_q}",
+                  f"repos/{gh_repo}/contents/checksums.sha256?ref={release_branch}",
                   gh_token,
                   accept="application/vnd.github.raw+json",
               )
@@ -1058,13 +1118,11 @@ jobs:
 
 
           def is_prev_state_complete(prev_src: dict) -> bool:
-              if not isinstance(prev_src, dict) or not prev_src:
+              if not prev_src:
                   return False
               for key in REQUIRED_PREV_FIELDS:
                   if not prev_src.get(key):
                       return False
-              if not isinstance(prev_src.get("rules"), list) or not isinstance(prev_src.get("checksums_sha256"), str):
-                  return False
               return parse_iso_dt(prev_src.get("version_updated_at_utc")) is not None
 
 
@@ -1075,6 +1133,7 @@ jobs:
               req_mihomo = os.environ.get("REQ_MIHOMO_VERSION", "latest").strip() or "latest"
 
               sources = load_json(SOURCES_FILE)
+              validate_sources_config(sources)
               prev_state = load_json(WORK_DIR / "prev_state.json", default={}) or {}
               schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
               tz_offset = float(schedule_ctx["timezone_offset"])
@@ -1168,8 +1227,6 @@ jobs:
                               )
                               if sha_status != 200 or remote_sha_bytes.decode("utf-8", "ignore") != prev_src["checksums_sha256"]:
                                   release_intact = False
-                          else:
-                              release_intact = False
 
                       commit_changed = prev_src.get("upstream_commit_sha") != upstream_sha
                       prev_blobs = prev_src.get("source_blobs")
@@ -1263,7 +1320,7 @@ jobs:
           # Stage 2.5: Download Mihomo Binary (only when conversion needed)
           # ==============================================================================
           def select_mihomo_asset_url(assets: list[dict]) -> str | None:
-              for pattern in (MIHOMO_COMPAT_RE, MIHOMO_STD_RE, MIHOMO_V1_RE):
+              for pattern in (MIHOMO_COMPAT_RE, MIHOMO_STD_RE):
                   for asset in assets:
                       name = asset.get("name", "")
                       url = asset.get("browser_download_url", "")
@@ -1297,13 +1354,19 @@ jobs:
               if not url:
                   raise RuntimeError(f"No matching linux-amd64 .gz asset found in mihomo release {version}")
 
-              print(f"Downloading mihomo {version} from {url} ...")
+              print(f"[{WORKFLOW_VERSION}] Downloading mihomo {version} from {url} ...")
               gz_path = WORK_DIR / "mihomo.gz"
-              download_file(url, gz_path, max_time=60, retries=2)
-
-              with gzip.open(gz_path, "rb") as src_gz, mihomo_bin.open("wb") as dst_bin:
-                  shutil.copyfileobj(src_gz, dst_bin)
-              gz_path.unlink(missing_ok=True)
+              tmp_bin = mihomo_bin.with_name(f"{mihomo_bin.name}.tmp")
+              try:
+                  download_file(url, gz_path, max_time=60, retries=2, compressed=False)
+                  with gzip.open(gz_path, "rb") as src_gz, tmp_bin.open("wb") as dst_bin:
+                      shutil.copyfileobj(src_gz, dst_bin)
+                  os.replace(tmp_bin, mihomo_bin)
+              except Exception:
+                  tmp_bin.unlink(missing_ok=True)
+                  raise
+              finally:
+                  gz_path.unlink(missing_ok=True)
 
               mihomo_bin.chmod(mihomo_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
               subprocess.run([str(mihomo_bin.resolve()), "-v"], check=True, timeout=30)
@@ -1344,24 +1407,34 @@ jobs:
               return ascii_domain if len(ascii_domain) <= 253 else None
 
 
-          def download_file(url: str, dest: pathlib.Path, max_time: int = 45, retries: int = 2) -> None:
+          def download_file(
+              url: str,
+              dest: pathlib.Path,
+              max_time: int = 45,
+              retries: int = 2,
+              compressed: bool = True,
+          ) -> None:
               dest.parent.mkdir(parents=True, exist_ok=True)
+              tmp_dest = dest.with_name(f"{dest.name}.tmp")
               retry_delay = 3
               total_timeout = (retries + 1) * (max_time + retry_delay) + 15
-              subprocess.run(
-                  [
-                      "curl", "-fsSL",
-                      "--retry", str(retries),
-                      "--retry-delay", str(retry_delay),
-                      "--retry-all-errors",
-                      "--connect-timeout", "15",
-                      "--max-time", str(max_time),
-                      "-o", str(dest),
-                      url,
-                  ],
-                  check=True,
-                  timeout=total_timeout,
-              )
+              cmd = [
+                  "curl", "-fsSL",
+                  "--retry", str(retries),
+                  "--retry-delay", str(retry_delay),
+                  "--retry-all-errors",
+                  "--connect-timeout", "15",
+                  "--max-time", str(max_time),
+              ]
+              if compressed:
+                  cmd.append("--compressed")
+              cmd.extend(["-o", str(tmp_dest), url])
+              try:
+                  subprocess.run(cmd, check=True, timeout=total_timeout)
+                  os.replace(tmp_dest, dest)
+              except Exception:
+                  tmp_dest.unlink(missing_ok=True)
+                  raise
 
 
           def validate_clash_yaml(src: pathlib.Path) -> int:
@@ -1458,10 +1531,7 @@ jobs:
               elif "," in line:
                   line = line.split(",", 1)[0].strip()
               line = re.sub(r"\s*-\s*", "-", line)
-              parts = line.split()
-              if not parts:
-                  return []
-              line = parts[0].strip("'\"")
+              line = line.split()[0].strip("'\"")
               m = BRACKET_IP_RE.match(line)
               if m:
                   line = m.group(1)
@@ -1590,6 +1660,8 @@ jobs:
                           fut.result()
                           print(f"  Downloaded [{sid}] {sname}")
                       except Exception as exc:
+                          for pending in futures:
+                              pending.cancel()
                           raise RuntimeError(f"Failed downloading [{sid}] {sname} ({url}): {exc}") from exc
 
               cpu_workers = max(2, min(4, os.cpu_count() or 4))
@@ -1604,6 +1676,8 @@ jobs:
                       try:
                           results_map[idx] = fut.result()
                       except Exception as exc:
+                          for pending in futures:
+                              pending.cancel()
                           raise RuntimeError(f"Failed converting [{sid}] {sname}: {exc}") from exc
 
               src_rules = [results_map[idx] for idx in range(len(src["rules"]))]
@@ -1682,7 +1756,7 @@ jobs:
               return [
                   f"- **GitHub Releases 直链（走代理首选，实时更新）：** https://github.com/{gh_repo}/releases/download/{tag}/{sample}",
                   f"- **GitHub Raw 直链（与孤儿分支强一致，实时更新）：** https://raw.githubusercontent.com/{gh_repo}/{release_branch}/{sid}/{sample}",
-                  f"- **jsDelivr CDN 线路（直连友好，发布后自动触发增量缓存刷新）：** https://cdn.jsdelivr.net/gh/{gh_repo}@{release_branch}/{sid}/{sample}",
+                  f"- **jsDelivr CDN 线路（直连友好，存在约 12 小时缓存）：** https://cdn.jsdelivr.net/gh/{gh_repo}@{release_branch}/{sid}/{sample}",
               ]
 
 
@@ -1795,15 +1869,19 @@ jobs:
                   }
 
               next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, hb_minute)
-              clamped = next_retry_utc >= next_trigger_dt
-              if clamped:
-                  next_retry_utc = next_trigger_dt
+              if next_retry_utc >= next_trigger_dt:
+                  nr_iso, nr_local, nr_dual = format_dt_pair(next_trigger_dt, tz_offset)
+                  return {
+                      "attempts": new_attempts,
+                      "max_retries": max_retries,
+                      "exhausted": True,
+                      "delay_hours": 0,
+                      "next_retry_at_utc": nr_iso,
+                      "next_retry_local": nr_local,
+                      "next_retry_dual": nr_dual,
+                      "retry_note": f"第 {new_attempts}/{max_retries} 次退避已覆盖至下一计划周期，将于下次计划时间自动重新检查",
+                  }
               nr_iso, nr_local, nr_dual = format_dt_pair(next_retry_utc, tz_offset)
-              note = (
-                  f"第 {new_attempts}/{max_retries} 次自动重试（已对齐至下次计划检查时间，恢复成功后自动清除本提示）"
-                  if clamped
-                  else f"第 {new_attempts}/{max_retries} 次自动重试（退避 {delay_h} 小时，恢复成功后自动清除本提示）"
-              )
               return {
                   "attempts": new_attempts,
                   "max_retries": max_retries,
@@ -1812,7 +1890,7 @@ jobs:
                   "next_retry_at_utc": nr_iso,
                   "next_retry_local": nr_local,
                   "next_retry_dual": nr_dual,
-                  "retry_note": note,
+                  "retry_note": f"第 {new_attempts}/{max_retries} 次自动重试（退避 {delay_h} 小时，恢复成功后自动清除本提示）",
               }
 
 
@@ -1832,6 +1910,7 @@ jobs:
                   FAILURE_BANNER_START,
                   f"> ⚠️ **{title_line}**",
                   f"> - **失败时间：** {fail_dual}",
+                  f"> - **工作流版本：** `{WORKFLOW_VERSION}`",
                   f"> - **失败阶段：** `{stage}`（{stage_cn}）",
                   f"> - **错误摘要：** `{safe_err}`",
                   f"> - **下次自动重试时间：** **{next_retry_dual}**（{retry_note}）",
@@ -1879,6 +1958,7 @@ jobs:
                   f"- **当前版本日期：** {st['version_updated_at_dual']}",
                   f"- **上游最新提交：** {commit_link}（{st.get('upstream_commit_date_local', 'unknown')}）",
                   f"- **自动检查计划：** {schedule_desc}",
+                  f"- **工作流版本：** `{WORKFLOW_VERSION}`",
                   f"- **Mihomo 版本：** `{st['mihomo_version']}`",
                   f"- **MRS 规则数：** {ok_count}",
                   f"- **其他规则发布页：** {other_links}",
@@ -2131,6 +2211,7 @@ jobs:
 
               new_state = {
                   "schema_version": 5,
+                  "workflow_version": WORKFLOW_VERSION,
                   "schedule": {
                       "interval_hours": schedule_ctx["interval_hours"],
                       "start_time": schedule_ctx["start_time"],
@@ -2169,6 +2250,7 @@ jobs:
 
               master.extend([
                   "## 检查与调度状态",
+                  f"- **工作流版本：** `{WORKFLOW_VERSION}`",
                   f"- **最近检查时间：** {now_dual}",
                   f"- **触发方式：** {schedule_ctx['event_label']}（{schedule_ctx['reason']}）",
                   f"- **自动检查计划：** {schedule_desc}",
@@ -2433,35 +2515,6 @@ jobs:
               return env
 
 
-          def purge_jsdelivr_cache(gh_repo: str, release_branch: str, rel_paths: list[str]) -> None:
-              """Best-effort incremental jsDelivr CDN cache purge for updated branch files (never fails job)."""
-              unique_paths = sorted({p.lstrip("/") for p in rel_paths if p})
-              if not unique_paths:
-                  return
-              branch_q = urllib.parse.quote(release_branch, safe="")
-              print(f"Purging jsDelivr CDN cache for {len(unique_paths)} updated file(s)...")
-
-              def _purge_one(rel_path: str) -> tuple[str, bool, str]:
-                  path_q = urllib.parse.quote(rel_path, safe="/")
-                  url = f"https://purge.jsdelivr.net/gh/{gh_repo}@{branch_q}/{path_q}"
-                  req = urllib.request.Request(url, headers={"User-Agent": "clash-rules-mrs-workflow"}, method="GET")
-                  try:
-                      with urllib.request.urlopen(req, timeout=10) as resp:
-                          return rel_path, (200 <= resp.status < 300), f"HTTP {resp.status}"
-                  except Exception as exc:
-                      return rel_path, False, str(exc)
-
-              ok_cnt, fail_cnt = 0, 0
-              with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                  for rel_path, ok, detail in pool.map(_purge_one, unique_paths):
-                      if ok:
-                          ok_cnt += 1
-                      else:
-                          fail_cnt += 1
-                          print(f"  WARN: jsDelivr purge failed for {rel_path}: {detail}")
-              print(f"jsDelivr CDN purge finished: {ok_cnt} ok, {fail_cnt} failed (non-blocking).")
-
-
           def sync_orphan_branch(gh_repo: str, gh_token: str, release_branch: str, actions: list[dict]) -> None:
               save_json(PUBLISH_PHASE_FILE, {"phase": "orphan_branch"})
               schedule_ctx = load_json(WORK_DIR / "schedule_ctx.json")
@@ -2475,7 +2528,7 @@ jobs:
                   commit_summary = f"failed: {','.join(failed_ids)} (retry scheduled)"
               else:
                   commit_summary = "checked: no upstream changes"
-              commit_msg = f"chore: {commit_summary} ({schedule_ctx['now_utc']})"
+              commit_msg = f"chore({WORKFLOW_VERSION}): {commit_summary} ({schedule_ctx['now_utc']})"
 
               any_branch_replace = any(a["needs_branch_replace"] for a in actions)
               if not any_branch_replace:
@@ -2491,7 +2544,7 @@ jobs:
                           commit_msg,
                       )
                   except Exception as exc:
-                      print(f"WARN: Fast-path failed ({redact_secrets(str(exc))}); falling back to git orphan push...")
+                      print(f"WARN: Fast-path Git Data API error ({redact_secrets(str(exc))}); falling back to git orphan push...")
                       ok = False
                   if ok:
                       save_json(PUBLISH_PHASE_FILE, {"phase": "done"})
@@ -2514,8 +2567,7 @@ jobs:
                   print("All sources built locally; skipping remote branch clone.")
                   publish_dir.mkdir(parents=True, exist_ok=True)
               else:
-                  ref_q = urllib.parse.quote(release_branch, safe="")
-                  branch_status, _ = api_json(f"repos/{gh_repo}/branches/{ref_q}", gh_token)
+                  branch_status, _ = api_json(f"repos/{gh_repo}/branches/{release_branch}", gh_token)
                   if branch_status == 200:
                       print(f"Cloning existing '{release_branch}' branch (--depth 1) to preserve unchanged MRS assets...")
                       run_retry(
@@ -2554,7 +2606,7 @@ jobs:
                   for mrs_file in sorted(sid_dir.glob("*.mrs"), key=lambda p: p.name):
                       digest = hashlib.sha256(mrs_file.read_bytes()).hexdigest()
                       global_lines.append(f"{digest}  {sid}/{mrs_file.name}")
-              (publish_dir / "checksums.sha256").write_text("\n".join(global_lines) + ("\n" if global_lines else ""), encoding="utf-8")
+              (publish_dir / "checksums.sha256").write_text("\n".join(global_lines) + "\n", encoding="utf-8")
 
               shutil.copyfile(WORK_DIR / "new_state.json", publish_dir / "state.json")
               shutil.copyfile(WORK_DIR / "branch_readme.md", publish_dir / "README.md")
@@ -2575,21 +2627,6 @@ jobs:
               )
               save_json(PUBLISH_PHASE_FILE, {"phase": "done"})
               print(f"Published single orphan commit to '{release_branch}' branch.")
-
-              purge_paths: list[str] = []
-              for act in actions:
-                  if not act.get("needs_branch_replace"):
-                      continue
-                  sid = act["id"]
-                  sid_dir = publish_dir / sid
-                  if sid_dir.exists():
-                      for mrs_file in sorted(sid_dir.glob("*.mrs"), key=lambda p: p.name):
-                          purge_paths.append(f"{sid}/{mrs_file.name}")
-                      if (sid_dir / "checksums.sha256").exists():
-                          purge_paths.append(f"{sid}/checksums.sha256")
-              if purge_paths:
-                  purge_paths.extend(["checksums.sha256", "README.md"])
-                  purge_jsdelivr_cache(gh_repo, release_branch, purge_paths)
 
 
           def cmd_publish() -> None:
@@ -2649,18 +2686,15 @@ jobs:
               now_utc = get_now_utc()
               fail_iso_utc, fail_local, fail_dual = format_dt_pair(now_utc, tz_offset)
 
-              ref_q = urllib.parse.quote(release_branch, safe="")
               if not prev_state:
                   try:
                       st_code, raw_st = api_request(
-                          f"repos/{gh_repo}/contents/state.json?ref={ref_q}",
+                          f"repos/{gh_repo}/contents/state.json?ref={release_branch}",
                           gh_token,
                           accept="application/vnd.github.raw+json",
                       )
                       if st_code == 200 and raw_st:
-                          parsed_st = json.loads(raw_st.decode("utf-8"))
-                          if isinstance(parsed_st, dict):
-                              prev_state = parsed_st
+                          prev_state = json.loads(raw_st.decode("utf-8"))
                   except Exception:
                       prev_state = {}
 
@@ -2676,7 +2710,7 @@ jobs:
                       bo = [1, 2, 4]
                   try:
                       iv_h = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
-                      sh, sm = parse_start_time(os.environ.get("START_TIME", "07:00"))
+                      sh, sm = parse_start_time(os.environ.get("START_TIME", DEFAULT_START_TIME))
                       c_slot, n_slot = compute_slots(now_utc, iv_h, sh, sm, tz_offset)
                       c_slot_iso = c_slot.isoformat()
                       n_trig_iso = align_to_heartbeat_utc(n_slot, hb_minute, allow_early_grace=True).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2727,8 +2761,7 @@ jobs:
               isolated_failed_ids = {str(f["id"]) for f in (partial_pf.get("failed_sources") or []) if f.get("id")}
 
               retry_target_ids = []
-              ordered_sources = sorted(sources, key=lambda s: (bool(s.get("is_latest")), s["tag"]))
-              for src in ordered_sources:
+              for src in sources:
                   sid, tag, title = src["id"], src["tag"], src["title"]
                   prev_src = prev_sources.get(sid) or {}
 
@@ -2788,7 +2821,7 @@ jobs:
               try:
                   file_updates: dict[str, str] = {}
                   readme_status, raw_readme = api_request(
-                      f"repos/{gh_repo}/contents/README.md?ref={ref_q}",
+                      f"repos/{gh_repo}/contents/README.md?ref={release_branch}",
                       gh_token,
                       accept="application/vnd.github.raw+json",
                   )
@@ -2798,6 +2831,7 @@ jobs:
 
                   if prev_state and schedule_ctx.get("slot_is_due", True) and can_persist_retry_slot and current_slot_iso:
                       updated_state = json.loads(json.dumps(prev_state))
+                      updated_state["workflow_version"] = WORKFLOW_VERSION
                       sched_block = updated_state.setdefault("schedule", {})
                       sched_block["retry"] = {
                           "slot": current_slot_iso,
@@ -2820,7 +2854,7 @@ jobs:
                           gh_token,
                           release_branch,
                           file_updates,
-                          f"chore: record check failure at {stage} ({fail_iso_utc})",
+                          f"chore({WORKFLOW_VERSION}): record check failure at {stage} ({fail_iso_utc})",
                       )
               except Exception as exc:
                   print(f"  WARN: Could not update orphan branch with failure state: {redact_secrets(str(exc))}", file=sys.stderr)
@@ -2877,13 +2911,14 @@ jobs:
                   if stage not in ("report-failure", "verify"):
                       try:
                           save_json(ERROR_FILE, {
+                              "workflow_version": WORKFLOW_VERSION,
                               "stage": stage,
                               "error": safe_exc,
                               "timestamp_utc": get_now_utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
                           })
                       except Exception:
                           pass
-                  print(f"ERROR in engine.py ({stage}): {safe_exc}", file=sys.stderr)
+                  print(f"ERROR in engine.py [{WORKFLOW_VERSION}] ({stage}): {safe_exc}", file=sys.stderr)
                   sys.exit(1)
 
 
@@ -2950,9 +2985,7 @@ jobs:
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
         run: |
           set -euo pipefail
-          if [ -f work/engine.py ]; then
-            python3 work/engine.py report-failure
-          fi
+          [ -f work/engine.py ] && python3 work/engine.py report-failure
 
       - name: 10. Verify all sources succeeded
         id: verify
@@ -2966,6 +2999,7 @@ jobs:
           GATE_OUTCOME: ${{ steps.gate.outcome }}
           SHOULD_RUN: ${{ steps.gate.outputs.should_run }}
           GATE_REASON: ${{ steps.gate.outputs.reason }}
+          GATE_TZ_LABEL: ${{ steps.gate.outputs.timezone_label }}
           NEXT_SLOT: ${{ steps.gate.outputs.next_slot_local }}
           GLOBAL_NEXT_RETRY: ${{ steps.failure_report.outputs.next_retry_local }}
           GLOBAL_FAILED_STAGE: ${{ steps.failure_report.outputs.failed_stage }}
@@ -2973,25 +3007,28 @@ jobs:
           PARTIAL_NEXT_RETRY: ${{ steps.verify.outputs.next_retry_local }}
         run: |
           set -euo pipefail
-          TZ_RAW="${TIMEZONE_OFFSET//[[:space:]]/}"
-          TZ_RAW="${TZ_RAW#[uU][tT][cC]}"
-          TZ_SIGN=""
-          if [[ "$TZ_RAW" != -* && "$TZ_RAW" != +* ]]; then
-            TZ_SIGN="+"
+          if [ -n "${GATE_TZ_LABEL:-}" ]; then
+            TZ_DISPLAY="$GATE_TZ_LABEL"
+          else
+            TZ_CLEAN="$(printf '%s' "${TIMEZONE_OFFSET:-8}" | tr -d '[:space:]')"
+            TZ_UPPER="$(printf '%s' "$TZ_CLEAN" | tr '[:lower:]' '[:upper:]')"
+            TZ_RAW="${TZ_UPPER#UTC}"
+            TZ_SIGN=""
+            [[ "$TZ_RAW" != -* && "$TZ_RAW" != +* ]] && TZ_SIGN="+"
+            TZ_DISPLAY="UTC${TZ_SIGN}${TZ_RAW}"
           fi
           REASON_TEXT="${GATE_REASON:-未完成（前置步骤失败）}"
           if [ "${JOB_STATUS:-}" = "cancelled" ]; then
             REASON_TEXT="任务被手动取消"
-          elif [ "${GATE_OUTCOME:-}" = "failure" ]; then
-            REASON_TEXT="调度门控执行失败（请查看 Step 3 日志）"
           elif [ "${GATE_OUTCOME:-}" != "success" ]; then
-            REASON_TEXT="前置初始化步骤失败，未进入调度门控"
+            REASON_TEXT="调度门控执行失败（请查看 Step 3 日志）"
           fi
           {
-            printf '%s\n' '## MRS 定时检查摘要'
+            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v19}"
+            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v19}"
             printf -- '- **任务状态：** `%s`\n' "${JOB_STATUS:-unknown}"
-            printf -- '- **检查间隔 / 起始时间：** 每 `%s` 小时，起始 `%s` (UTC%s%s)\n' \
-              "$CHECK_INTERVAL_HOURS" "$START_TIME" "$TZ_SIGN" "$TZ_RAW"
+            printf -- '- **检查间隔 / 起始时间：** 每 `%s` 小时，起始 `%s` (%s)\n' \
+              "$CHECK_INTERVAL_HOURS" "$START_TIME" "$TZ_DISPLAY"
             printf -- '- **重试退避策略：** 每周期最多 `%s` 次（退避 `%s` 小时）\n' \
               "$MAX_RETRIES_PER_SLOT" "$RETRY_BACKOFF_HOURS"
             printf -- '- **调度判定：** %s\n' "$REASON_TEXT"
