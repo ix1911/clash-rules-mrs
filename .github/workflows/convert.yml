@@ -1,12 +1,12 @@
 # ==============================================================================
-# Convert Loyalsoldier Rules to MRS — Workflow Version: v29
+# Convert Loyalsoldier Rules to MRS — Workflow Version: v31
 # ==============================================================================
 # 核心架构：单文件模块化工作流 | 3 大上游仓库 + 可扩展自定义网页规则集（DDNS / Schwab 等三格式）+ release 孤儿分支双通道同步
 # 调度协同：START_TIME（默认 07:00）已完全参数化，推荐搭配外部 cron-job.org 在
 #           07:07 准点触发，内置每小时 :18 心跳负责漏跑兜底与 1h->2h->4h 退避重试
 # ==============================================================================
 name: Convert Loyalsoldier Rules to MRS
-run-name: "Convert Loyalsoldier Rules to MRS [v29] · ${{ github.event_name }}"
+run-name: "Convert Loyalsoldier Rules to MRS [v31] · ${{ github.event_name }}"
 
 # ==============================================================================
 # 【参数配置区（置于文件最前端，便于一目了然调整）】
@@ -31,7 +31,7 @@ env:
   HEARTBEAT_MINUTE: '18'                                               # 内置兜底心跳分钟数（0~59，必须与下方 cron 分钟数一致）
 
   # ── 2. 显式版本号、失败重试退避与发布目标参数 ───────────────────────────────
-  WORKFLOW_VERSION: 'v29'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）
+  WORKFLOW_VERSION: 'v31'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）
   MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3；填 0 关闭自动重试）
   RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
   RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称（Raw / jsDelivr CDN 线路与 state.json 持久化）
@@ -41,7 +41,7 @@ env:
   # 说明：
   #   - 统一处理流水线：网页抓取（可选）-> 黑名单剔除（exclude_domains）-> 自定义白名单合并（custom_domains，最高优先级）-> 父子域收敛去重；
   #   - 支持新增任意子项目：只需在下方 CUSTOM_WEB_SOURCES 中追加一个 JSON 对象（id=子项目目录与Release标签、file_prefix=输出文件前缀）；
-  #   - parser 策略：openwrt_table（OpenWrt DokuWiki 表格）| html_links_main（正文 <main> 链接提取，自动忽略页头/页脚）| html_links_all | plain_text；
+  #   - parser 策略：openwrt_packages（OpenWrt 官方 GitHub 仓库 list + default/*.json 双源聚合）| openwrt_table（OpenWrt DokuWiki 表格）| html_links_main（正文 <main> 链接提取，自动忽略页头/页脚）| html_links_all | plain_text；
   #   - on_fetch_fail 容错：fail（抓取失败则中止本源并触发重试）| fallback_custom（遭遇 WAF/网络异常时降级使用种子域+自定义列表，不阻断整条流水线）；
   #   - 通用通配符与网址转译规则（YAML / LIST / MRS 三格式严格对齐）：
   #       * *.google.com / https://*.google.com/... / +.google.com / .google.com / google.com / DOMAIN-SUFFIX,*.google.com
@@ -61,11 +61,12 @@ env:
         "file_prefix": "DDNS",
         "title": "OpenWrt DDNS Providers & Custom DDNS (YAML / LIST / MRS)",
         "name": "OpenWrt DDNS Providers & Custom DDNS",
-        "description": "实时抓取 OpenWrt 官方文档（ddns-scripts 开箱即用支持的动态 DNS 服务商列表）并与自定义域名合并去重，同步生成符合标准规则格式的 `DDNS.YAML`（Mihomo/Clash domain 规则集）、`DDNS.LIST`（`DOMAIN-SUFFIX` 通用列表）与 `DDNS.MRS`（Mihomo 二进制规则集）。",
+        "description": "实时拉取 OpenWrt 官方仓库（`openwrt/packages` 中 `ddns-scripts` 的 `list` 与 `default/*.json` 动态 DNS 服务商清单）并与自定义域名合并去重，同步生成符合标准规则格式的 `DDNS.YAML`（Mihomo/Clash domain 规则集）、`DDNS.LIST`（`DOMAIN-SUFFIX` 通用列表）与 `DDNS.MRS`（Mihomo 二进制规则集）。",
         "fetch_urls": [
-          "https://openwrt.org/docs/guide-user/services/ddns/client"
+          "https://raw.githubusercontent.com/openwrt/packages/master/net/ddns-scripts/files/usr/share/ddns/list",
+          "https://api.github.com/repos/openwrt/packages/contents/net/ddns-scripts/files/usr/share/ddns/default"
         ],
-        "parser": "openwrt_table",
+        "parser": "openwrt_packages",
         "min_scraped": 20,
         "on_fetch_fail": "fail",
         "include_seed_host": false,
@@ -458,11 +459,11 @@ jobs:
           ]
           SOURCES_JSON_EOF
 
-      - name: 2. Init modular pipeline engine (v29)
+      - name: 2. Init modular pipeline engine (v31)
         run: |
           set -euo pipefail
           cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier & customizable web-domain bundles (v29).
+          """Self-contained modular pipeline engine for Loyalsoldier & customizable web-domain bundles (v31).
 
           Subcommands:
             schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
@@ -516,7 +517,7 @@ jobs:
           PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
           PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
 
-          DEFAULT_WORKFLOW_VERSION = "v29"
+          DEFAULT_WORKFLOW_VERSION = "v31"
           BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
           LKG_MAX_DOMAINS = 2000
           DEFAULT_START_TIME = "07:00"
@@ -546,6 +547,7 @@ jobs:
           ASCII_DOMAIN_RE = re.compile(
               r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$"
           )
+          VALID_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$")
           CLASH_ITEM_RE = re.compile(r"^\s*-\s+(.*)$")
           BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
           ROOT_ALLOWED_FILES = frozenset({"README.md", "state.json", "checksums.sha256"})
@@ -900,11 +902,12 @@ jobs:
           ) -> tuple[int, bytes]:
               url = path_or_url if path_or_url.startswith(("http://", "https://")) else f"{API_BASE}/{path_or_url.lstrip('/')}"
               headers = {
-                  "Authorization": f"Bearer {token}",
                   "Accept": accept,
                   "X-GitHub-Api-Version": "2022-11-28",
                   "User-Agent": f"clash-rules-mrs-workflow/{WORKFLOW_VERSION}",
               }
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
               data_bytes = None
               if body is not None:
                   data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -1498,7 +1501,7 @@ jobs:
               if _is_bare_public_suffix(norm):
                   return None
               tld = norm.rsplit(".", 1)[-1]
-              if len(tld) < 2 or tld.isdigit():
+              if not VALID_TLD_RE.fullmatch(tld):
                   return None
               return norm
 
@@ -1634,7 +1637,7 @@ jobs:
               return sorted(domains)
 
 
-          WEB_BUNDLE_PARSERS = frozenset({"openwrt_table", "html_links_main", "html_links_all", "plain_text"})
+          WEB_BUNDLE_PARSERS = frozenset({"openwrt_packages", "openwrt_table", "html_links_main", "html_links_all", "plain_text"})
 
 
           def is_web_bundle_source(src: dict) -> bool:
@@ -1849,6 +1852,55 @@ jobs:
               return sorted({d for _, d in entries})
 
 
+          def _strip_openwrt_service_variant(raw_token: str) -> str:
+              """Strip OpenWrt ddns-scripts auth/API variant suffixes attached to TLD (e.g. afraid.org-v2-token -> afraid.org)."""
+              tok = raw_token.strip()
+              if "." not in tok:
+                  return tok
+              prefix, tld = tok.rsplit(".", 1)
+              if not tld.lower().startswith("xn--"):
+                  tld = re.split(r"[-_]", tld, maxsplit=1)[0]
+              return f"{prefix}.{tld}" if tld else tok
+
+
+          def extract_openwrt_packages_list_domains(raw_text: str, *, strip_www: bool = False) -> list[str]:
+              """Extract normalized provider domains from OpenWrt ddns-scripts plain-text service list."""
+              domains: set[str] = set()
+              for raw_line in raw_text.splitlines():
+                  line = raw_line.split("#", 1)[0].strip()
+                  if not line:
+                      continue
+                  for tok in re.split(r"[\s,;]+", line):
+                      if not tok:
+                          continue
+                      candidate = _strip_openwrt_service_variant(tok)
+                      dom = _normalize_public_domain(candidate, strip_www=strip_www)
+                      if dom:
+                          domains.add(dom)
+              return sorted(domains)
+
+
+          def extract_github_dir_domains(items: Any, *, strip_www: bool = False) -> list[str]:
+              """Extract normalized provider domains from GitHub Contents API directory listing (*.json)."""
+              if not isinstance(items, list):
+                  raise RuntimeError("GitHub directory listing payload is not a JSON array")
+              domains: set[str] = set()
+              for entry in items:
+                  if not isinstance(entry, dict) or entry.get("type") != "file":
+                      continue
+                  name = str(entry.get("name") or "").strip()
+                  if not name.lower().endswith(".json"):
+                      continue
+                  stem = name[:-5].strip()
+                  if not stem:
+                      continue
+                  candidate = _strip_openwrt_service_variant(stem)
+                  dom = _normalize_public_domain(candidate, strip_www=strip_www)
+                  if dom:
+                      domains.add(dom)
+              return sorted(domains)
+
+
           def _is_domain_excluded(domain: str, exclude_entries: list[tuple[str, str]]) -> bool:
               for kind, ex_dom in exclude_entries:
                   if kind == "exact":
@@ -1980,12 +2032,13 @@ jobs:
               src: dict,
               *,
               prev_lkg_scraped: list[str] | None = None,
+              gh_token: str = "",
           ) -> dict[str, Any]:
               """Unified fetch/parse/filter/merge/collapse pipeline with LKG snapshot protection."""
               sid = src["id"]
               cfg = as_dict(src.get("bundle_config"))
               parser = str(cfg.get("parser") or ("openwrt_table" if src.get("source_type") == "openwrt_ddns" else "html_links_main")).lower()
-              min_scraped = safe_int(cfg.get("min_scraped"), default=(DDNS_MIN_OFFICIAL_DOMAINS if parser == "openwrt_table" else 1), min_val=0)
+              min_scraped = safe_int(cfg.get("min_scraped"), default=(DDNS_MIN_OFFICIAL_DOMAINS if parser in ("openwrt_table", "openwrt_packages") else 1), min_val=0)
               browser_ua = bool(cfg.get("browser_ua", parser in ("html_links_main", "html_links_all")))
               req_ua = BROWSER_USER_AGENT if browser_ua else None
               on_fetch_fail = str(cfg.get("on_fetch_fail") or "fail").lower()
@@ -1993,6 +2046,7 @@ jobs:
               strip_www = bool(cfg.get("strip_www", parser in ("html_links_main", "html_links_all")))
               fetch_urls = get_bundle_fetch_urls(src)
               primary_url = fetch_urls[0] if fetch_urls else ""
+              api_token = (gh_token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
 
               scraped_set: set[str] = set()
               fetch_errors: list[str] = []
@@ -2001,7 +2055,40 @@ jobs:
               lkg_used = False
 
               for idx, url in enumerate(fetch_urls):
-                  if parser == "openwrt_table":
+                  if parser == "openwrt_packages":
+                      try:
+                          if url.lower().startswith("https://api.github.com/"):
+                              status, payload = api_json(url, api_token)
+                              if status != 200 or not isinstance(payload, list):
+                                  raise RuntimeError(f"GitHub Contents API returned HTTP {status} for {url}")
+                              got_domains = extract_github_dir_domains(payload, strip_www=strip_www)
+                          else:
+                              page_dest = RAW_DIR / sid / f"pkg_{idx}.txt"
+                              download_file(
+                                  url,
+                                  page_dest,
+                                  max_time=45,
+                                  retries=2,
+                                  compressed=True,
+                                  user_agent=req_ua,
+                                  extra_headers=[
+                                      "Accept-Language: en-US,en;q=0.9",
+                                      "Accept: text/plain,text/html;q=0.9,*/*;q=0.8",
+                                  ],
+                              )
+                              got_domains = extract_openwrt_packages_list_domains(
+                                  page_dest.read_text(encoding="utf-8", errors="ignore"),
+                                  strip_www=strip_www,
+                              )
+                          if not got_domains:
+                              failed_url_count += 1
+                              fetch_errors.append(f"No domains extracted ({url})")
+                          else:
+                              scraped_set.update(got_domains)
+                      except Exception as exc:
+                          failed_url_count += 1
+                          fetch_errors.append(f"Package source failed ({url}): {exc}")
+                  elif parser == "openwrt_table":
                       html_dest = RAW_DIR / sid / f"page_{idx}.html"
                       raw_dest = RAW_DIR / sid / f"page_{idx}.dokuwiki"
                       got_domains: list[str] = []
@@ -2093,17 +2180,20 @@ jobs:
                   if d
               })
               if fetch_degraded:
-                  scraped_set = set(clean_prev_lkg)
+                  if clean_prev_lkg:
+                      scraped_set = set(clean_prev_lkg)
+                      lkg_used = True
+                      print(f"  INFO: [{sid}] reset scraped set to LKG snapshot ({len(clean_prev_lkg)} historical scraped domain(s), discarded degraded page links).")
+                  elif scraped_before_seed < min_scraped:
+                      scraped_set = set()
+                      print(f"  INFO: [{sid}] cleared degraded page links (no prior LKG snapshot; keeping seed/custom domains only).")
+                  else:
+                      print(f"  INFO: [{sid}] retained {scraped_before_seed} valid scraped domain(s) from healthy URL(s) during partial multi-URL outage (no prior LKG snapshot).")
                   if include_seed_host:
                       for url in fetch_urls:
                           seed_dom = _normalize_public_domain(url, strip_www=strip_www)
                           if seed_dom:
                               scraped_set.add(seed_dom)
-                  if clean_prev_lkg:
-                      lkg_used = True
-                      print(f"  INFO: [{sid}] reset scraped set to LKG snapshot ({len(clean_prev_lkg)} historical scraped domain(s), discarded degraded page links).")
-                  else:
-                      print(f"  INFO: [{sid}] cleared degraded page links (no prior LKG snapshot; keeping seed/custom domains only).")
 
               official_domains = sorted(scraped_set)
               if on_fetch_fail == "fallback_custom":
@@ -2396,7 +2486,7 @@ jobs:
                           prev_lkg = prev_bmeta.get("last_good_scraped_domains")
                           if not isinstance(prev_lkg, list):
                               prev_lkg = []
-                          bundle_data = fetch_and_merge_web_bundle(src, prev_lkg_scraped=prev_lkg)
+                          bundle_data = fetch_and_merge_web_bundle(src, prev_lkg_scraped=prev_lkg, gh_token=gh_token)
                           save_json(WORK_DIR / f"bundle_snapshot_{sid}.json", bundle_data)
                           upstream_sha = bundle_data["content_sha"]
                           upstream_date_utc = schedule_ctx["now_utc"]
@@ -3240,7 +3330,7 @@ jobs:
               if code == "rebuilt_no_mrs_change":
                   return f"已于 **{checked}** 按最新内核/配置重新校验，**MRS 规则内容无变更**（跳过资产重传），当前版本日期仍为：**{ver_dual}**"
               if code == "degraded_retained":
-                  return f"最近一次检查（**{checked}**）**抓取异常降级，已保留线上健康版本未覆盖**，当前版本日期仍为：**{ver_dual}**"
+                  return f"最近一次检查（**{checked}**）**抓取异常降级，已保留线上现有版本未覆盖**，当前版本日期仍为：**{ver_dual}**"
               return f"已于 **{checked}** 检查了上游，**无变更**（跳过转换），当前版本日期为：**{ver_dual}**"
 
 
@@ -3763,7 +3853,7 @@ jobs:
                   "commit_no_mrs_change": "上游有提交，MRS 无变更",
                   "rebuilt_no_mrs_change": "已重新校验，MRS 无变更",
                   "no_change": "无变更（跳过转换）",
-                  "degraded_retained": "⚠️ 抓取降级（保留线上健康版本）",
+                  "degraded_retained": "⚠️ 抓取降级（保留线上现有版本）",
                   "failed": "⚠️ 检查/转换失败（待重试）",
               }
               for src in plan["sources"]:
@@ -4590,6 +4680,7 @@ jobs:
         id: convert
         if: steps.gate.outputs.should_run == 'true' && steps.upstream.outputs.any_convert_needed == 'true'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_VARS_JSON: ${{ toJSON(vars) }}
         run: python3 work/engine.py convert
 
@@ -4675,8 +4766,8 @@ jobs:
             REASON_TEXT="前置初始化步骤失败（Step 3 未执行，请查看 Step 1/2 日志）"
           fi
           {
-            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v29}"
-            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v29}"
+            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v31}"
+            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v31}"
             printf -- '- **任务状态：** `%s`\n' "${JOB_STATUS:-unknown}"
             printf -- '- **检查间隔 / 起始时间：** 每 `%s` 小时，起始 `%s` (%s)\n' \
               "${GATE_INTERVAL:-$CHECK_INTERVAL_HOURS}" "${GATE_START_TIME:-$START_TIME}" "$TZ_DISPLAY"
