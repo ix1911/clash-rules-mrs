@@ -1,12 +1,12 @@
 # ==============================================================================
-# Convert Loyalsoldier Rules to MRS — Workflow Version: v31
+# Convert Loyalsoldier Rules to MRS — Workflow Version: v32
 # ==============================================================================
 # 核心架构：单文件模块化工作流 | 3 大上游仓库 + 可扩展自定义网页规则集（DDNS / Schwab 等三格式）+ release 孤儿分支双通道同步
 # 调度协同：START_TIME（默认 07:00）已完全参数化，推荐搭配外部 cron-job.org 在
 #           07:07 准点触发，内置每小时 :18 心跳负责漏跑兜底与 1h->2h->4h 退避重试
 # ==============================================================================
 name: Convert Loyalsoldier Rules to MRS
-run-name: "Convert Loyalsoldier Rules to MRS [v31] · ${{ github.event_name }}"
+run-name: "Convert Loyalsoldier Rules to MRS [v32] · ${{ github.event_name }}"
 
 # ==============================================================================
 # 【参数配置区（置于文件最前端，便于一目了然调整）】
@@ -31,7 +31,7 @@ env:
   HEARTBEAT_MINUTE: '18'                                               # 内置兜底心跳分钟数（0~59，必须与下方 cron 分钟数一致）
 
   # ── 2. 显式版本号、失败重试退避与发布目标参数 ───────────────────────────────
-  WORKFLOW_VERSION: 'v31'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）
+  WORKFLOW_VERSION: 'v32'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）
   MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3；填 0 关闭自动重试）
   RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
   RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称（Raw / jsDelivr CDN 线路与 state.json 持久化）
@@ -46,8 +46,8 @@ env:
   #   - 通用通配符与网址转译规则（YAML / LIST / MRS 三格式严格对齐）：
   #       * *.google.com / https://*.google.com/... / +.google.com / .google.com / google.com / DOMAIN-SUFFIX,*.google.com
   #         -> 均视为通用后缀匹配：YAML 输出 '+.google.com' | LIST 输出 DOMAIN-SUFFIX,google.com | MRS 由 YAML 直接编译；
-  #       * full:api.google.com / full:https://api.google.com/v1 / DOMAIN,api.google.com
-  #         -> 视为精确主机匹配：YAML 输出 'api.google.com' | LIST 输出 DOMAIN,api.google.com | MRS 由 YAML 直接编译；
+  #       * full:api.google.com / full:https://api.google.com/v1 / DOMAIN,api.google.com / - DOMAIN,api.google.com
+  #         -> 视为精确主机匹配：YAML 输出 'api.google.com' | LIST 输出 DOMAIN,api.google.com | MRS 由 YAML 直接编译（自定义精确匹配项默认固定保留，不被父域后缀吸收）；
   #       * 完整网址（如 https://www.schwab.co.uk/home）会自动提取规范化域名（strip_www=true 时后缀模式自动去除前导 www.）。
   #   - 仓库 Variables 细粒度覆写/追加（无需改 YAML 即可微调）：
   #       * DDNS_SOURCE_URL / DDNS_EXCLUDE_DOMAINS / DDNS_CUSTOM_DOMAINS
@@ -61,7 +61,7 @@ env:
         "file_prefix": "DDNS",
         "title": "OpenWrt DDNS Providers & Custom DDNS (YAML / LIST / MRS)",
         "name": "OpenWrt DDNS Providers & Custom DDNS",
-        "description": "实时拉取 OpenWrt 官方仓库（`openwrt/packages` 中 `ddns-scripts` 的 `list` 与 `default/*.json` 动态 DNS 服务商清单）并与自定义域名合并去重，同步生成符合标准规则格式的 `DDNS.YAML`（Mihomo/Clash domain 规则集）、`DDNS.LIST`（`DOMAIN-SUFFIX` 通用列表）与 `DDNS.MRS`（Mihomo 二进制规则集）。",
+        "description": "实时拉取 OpenWrt 官方仓库（`openwrt/packages` 中 `ddns-scripts` 的 `list` 与 `default/*.json` 动态 DNS 服务商清单）并与自定义域名合并去重，同步生成符合标准规则格式的 `DDNS.YAML`（Mihomo/Clash domain 规则集）、`DDNS.LIST`（`DOMAIN-SUFFIX` / `DOMAIN` 通用列表）与 `DDNS.MRS`（Mihomo 二进制规则集）。",
         "fetch_urls": [
           "https://raw.githubusercontent.com/openwrt/packages/master/net/ddns-scripts/files/usr/share/ddns/list",
           "https://api.github.com/repos/openwrt/packages/contents/net/ddns-scripts/files/usr/share/ddns/default"
@@ -92,11 +92,7 @@ env:
           "hetzner.com",
           "oracle.com",
           "github.com",
-          "microsoft.com",
-          "freedns.afraid.org",
-          "ipv4.cloudns.net",
-          "duckdns.org",
-          "api.dynu.com"
+          "microsoft.com"
         ],
         "custom_domains": [
           "*.d.gv.vc",
@@ -105,7 +101,11 @@ env:
           "*.strangled.net",
           "*.duckdns.org",
           "*.ddnsfree.com",
-          "*.ooguy.com"
+          "*.ooguy.com",
+          "DOMAIN,freedns.afraid.org",
+          "DOMAIN,ipv4.cloudns.net",
+          "DOMAIN,duckdns.org",
+          "DOMAIN,api.dynu.com"
         ]
       },
       {
@@ -463,11 +463,11 @@ jobs:
           ]
           SOURCES_JSON_EOF
 
-      - name: 2. Init modular pipeline engine (v31)
+      - name: 2. Init modular pipeline engine (v32)
         run: |
           set -euo pipefail
           cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier & customizable web-domain bundles (v31).
+          """Self-contained modular pipeline engine for Loyalsoldier & customizable web-domain bundles (v32).
 
           Subcommands:
             schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
@@ -521,7 +521,7 @@ jobs:
           PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
           PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
 
-          DEFAULT_WORKFLOW_VERSION = "v31"
+          DEFAULT_WORKFLOW_VERSION = "v32"
           BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
           LKG_MAX_DOMAINS = 2000
           DEFAULT_START_TIME = "07:00"
@@ -1916,10 +1916,18 @@ jobs:
               return False
 
 
-          def collapse_domain_entries(entries: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], int]:
-              """Absorb redundant child suffix rules and exact rules already covered by a parent suffix rule."""
+          def collapse_domain_entries(
+              entries: list[tuple[str, str]],
+              *,
+              pinned_exact: set[str] | None = None,
+          ) -> tuple[list[tuple[str, str]], int]:
+              """Absorb redundant child suffix rules and unpinned exact rules covered by a parent suffix rule.
+
+              Explicit custom exact rules (DOMAIN, / full:) in pinned_exact are preserved verbatim in output files.
+              """
               suffix_raw = sorted({d for k, d in entries if k == "suffix" and not _is_bare_public_suffix(d)}, key=lambda d: (d.count("."), d))
               exact_raw = sorted({d for k, d in entries if k == "exact" and not _is_bare_public_suffix(d)})
+              pinned = pinned_exact or set()
 
               kept_suffix: set[str] = set()
               absorbed = 0
@@ -1941,7 +1949,9 @@ jobs:
 
               kept_exact: set[str] = set()
               for dom in exact_raw:
-                  if _covered_by_suffix(dom, include_self=True):
+                  if dom in pinned:
+                      kept_exact.add(dom)
+                  elif _covered_by_suffix(dom, include_self=True):
                       absorbed += 1
                   else:
                       kept_exact.add(dom)
@@ -1973,9 +1983,10 @@ jobs:
                   line = raw_line.split("#", 1)[0].strip()
                   if not line:
                       continue
-                  upper_line = line.upper()
+                  line_no_bullet = re.sub(r"^-\s+", "", line).strip().strip("'\"")
+                  upper_line = line_no_bullet.upper()
                   if upper_line.startswith(("DOMAIN-SUFFIX,", "DOMAIN-WILDCARD,", "DOMAIN,")):
-                      chunks = [line]
+                      chunks = [line_no_bullet]
                   elif "://" in line:
                       raw_parts = line.split(",")
                       chunks = []
@@ -2230,8 +2241,9 @@ jobs:
               if custom_skipped:
                   print(f"  WARN: [{sid}] skipped {custom_skipped} invalid custom entries: {custom_bad_samples}")
 
+              pinned_exact = {d for k, d in custom_entries if k == "exact"}
               combined = [("suffix", d) for d in filtered_official] + list(custom_entries)
-              merged_entries, collapsed_count = collapse_domain_entries(combined)
+              merged_entries, collapsed_count = collapse_domain_entries(combined, pinned_exact=pinned_exact)
 
               if not merged_entries:
                   raise RuntimeError(f"Source [{sid}] produced 0 valid domain entries after filtering/merging")
@@ -4770,8 +4782,8 @@ jobs:
             REASON_TEXT="前置初始化步骤失败（Step 3 未执行，请查看 Step 1/2 日志）"
           fi
           {
-            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v31}"
-            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v31}"
+            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v32}"
+            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v32}"
             printf -- '- **任务状态：** `%s`\n' "${JOB_STATUS:-unknown}"
             printf -- '- **检查间隔 / 起始时间：** 每 `%s` 小时，起始 `%s` (%s)\n' \
               "${GATE_INTERVAL:-$CHECK_INTERVAL_HOURS}" "${GATE_START_TIME:-$START_TIME}" "$TZ_DISPLAY"
