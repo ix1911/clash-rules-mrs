@@ -1,58 +1,88 @@
 # ==============================================================================
-# Convert Loyalsoldier Rules to MRS — Workflow Version: v32
+# Convert Loyalsoldier Rules to MRS — Workflow Version: v35
 # ==============================================================================
 # 核心架构：单文件模块化工作流 | 3 大上游仓库 + 可扩展自定义网页规则集（DDNS / Schwab 等三格式）+ release 孤儿分支双通道同步
-# 调度协同：START_TIME（默认 07:00）已完全参数化，推荐搭配外部 cron-job.org 在
-#           07:07 准点触发，内置每小时 :18 心跳负责漏跑兜底与 1h->2h->4h 退避重试
+# 定时协同：与外部 cron-job.org（每天 07:07 UTC+8）精准对齐；内置每 4 小时轻量心跳（07:23/11:23/15:23/19:23/23:23/03:23 UTC+8）
+#           在外部按时完成后全天秒级跳过（彻底消除双跑），仅在外部漏跑（07:23 补跑）或执行失败（4h->4h->8h 退避重试）时自动兜底
+# 参数排布：顶部 env 严格按「1. 定时编译计划 -> 2. 去重开关 -> 3. 自定义域名 -> 4. 其他参数」排序，方便高频人工微调
 # ==============================================================================
 name: Convert Loyalsoldier Rules to MRS
-run-name: "Convert Loyalsoldier Rules to MRS [v32] · ${{ github.event_name }}"
+run-name: "Convert Loyalsoldier Rules to MRS [v35] · ${{ github.event_name }}"
 
 # ==============================================================================
-# 【参数配置区（置于文件最前端，便于一目了然调整）】
+# 【参数配置区（置于文件最前端，按人工修改频率排序）】
 # 支持直接修改下方默认值，或在仓库 Settings -> Secrets and variables -> Actions -> Variables
-# 中创建同名变量：
-#   - 常规标量参数（START_TIME / CHECK_INTERVAL_HOURS / TIMEZONE_OFFSET / <ID>_SOURCE_URL 等）：Variables 直接覆盖此处默认值；
+# 中创建同名变量（无需修改脚本即可热调）：
+#   - 常规标量与开关参数（SCHEDULE_* / DOMAIN_DEDUP_MODE / IP_CIDR_COLLAPSE 等）：Variables 直接覆盖此处默认值；
 #   - 列表类参数（<ID>_CUSTOM_DOMAINS / <ID>_EXCLUDE_DOMAINS，如 DDNS_*、SCHWAB_*）：Variables 与内置列表「追加合并」（如需删减内置项请直接修改下方 CUSTOM_WEB_SOURCES）；
-#   - 扩展子项目（CUSTOM_WEB_SOURCES）：可直接在下方 JSON 清单中新增子项目，或通过同名 Variables 追加/按 id 覆盖，零 Python 代码改动即可产出 <PREFIX>.YAML / .LIST / .MRS。
+#   - 扩展子项目（CUSTOM_WEB_SOURCES）：可直接在下方 JSON 清单中新增子项目，或通过同名 Variables 追加/按 id 局部覆写，零 Python 代码改动即可产出 <PREFIX>.YAML / .LIST / .MRS。
 # ==============================================================================
 env:
-  # ── 1. 核心时间划定参数（07:00 槽位起算点，已完全参数化）─────────────────────
-  # 说明：
-  #   - 划定每日/每周期检查槽位的起算时间，格式 HH:MM（按下方 TIMEZONE_OFFSET 时区计算）。
-  #   - 默认 07:00 (UTC+8)：三大上游（v2ray-rules-dat 06:00、clash-rules 06:30）均已构建完毕。
-  #   - 与外部 cron-job.org 配合：请将外部定时设在 START_TIME 之后、HEARTBEAT_MINUTE 之前
-  #     （例如 START_TIME='07:00' -> 外部设 07:07 -> 内置心跳在 07:18 自动检测到已完成并秒级跳过）。
-  #   - 若改为每 8 小时检查（CHECK_INTERVAL_HOURS='8'、START_TIME='01:00'），则理论槽位为
-  #     01:00 / 09:00 / 17:00，内置兜底心跳将在 01:18 / 09:18 / 17:18 自动对齐。
-  START_TIME: ${{ vars.START_TIME || '07:00' }}                    # 每日/周期检查起算时间（HH:MM，默认 07:00）
-  CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}   # 检查周期（小时，合法范围 1~720，默认 24）
-  TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}              # 时区偏移（支持 8 / +8 / -5 / 5.5 / UTC+8，默认 8）
-  HEARTBEAT_MINUTE: '18'                                               # 内置兜底心跳分钟数（0~59，必须与下方 cron 分钟数一致）
+  # ── 1. 定时编译计划（置顶，代码最前面；默认每天一次 · 与外部 07:07 定时精准对齐）──
+  # 外部 cron-job.org（每天 07:07 UTC+8）与内置 4 小时心跳协同机制：
+  #   - 每日槽位起算点设为 07:00 (UTC+8)，此时 Loyalsoldier 上游（06:00 / 06:30）已构建完毕；
+  #   - 外部 07:07 触发并完成后，立即锁定今日 07:00 槽位 -> 全天 6 次内置 4 小时心跳（07:23/11:23/15:23/19:23/23:23/03:23 UTC+8）均秒级跳过，零双跑；
+  #   - 若外部 07:07 偶发漏跑 -> 仅 16 分钟后的 07:23 (UTC+8) 内置心跳自动接管补跑；
+  #   - 若执行失败 -> 当日内按 4h -> 4h -> 8h 退避自动在 11:23 / 15:23 / 23:23 (UTC+8) 最多重试 3 次，且外部任务天然免疫 GitHub 60 天停用规则。
+  #
+  # 如何快速切换频率（只需改下方参数，无需改动下方 on.schedule.cron！亦支持仓库 Variables 热覆写）：
+  #   - 每天一次（默认）：SCHEDULE_FREQ='daily'   | CHECK_INTERVAL_HOURS='24'        （每天 START_TIME 一次，与外部 07:07 对齐）
+  #   - 每天多次        ：SCHEDULE_FREQ='daily'   | CHECK_INTERVAL_HOURS='12'        （每 12 小时一次；合法范围 1~720 小时）
+  #   - 每周一次        ：SCHEDULE_FREQ='weekly'  | SCHEDULE_WEEKDAYS='sun'          （每周日一次；改用每周时请同步调整或暂停外部每日任务）
+  #   - 每周多次        ：SCHEDULE_FREQ='weekly'  | SCHEDULE_WEEKDAYS='sun,wed'      （周日+周三；支持 mon/tue/wed/thu/fri/sat/sun 或 1~7，逗号分隔）
+  #   - 每月一次        ：SCHEDULE_FREQ='monthly' | SCHEDULE_MONTHDAYS='1'           （每月 1 号一次；29~31 遇小月/2月自动对齐月末最后一天）
+  #   - 每月多次        ：SCHEDULE_FREQ='monthly' | SCHEDULE_MONTHDAYS='1,15'        （每月 1 号与 15 号；支持 1~31 任意逗号组合如 1,10,20）
+  SCHEDULE_FREQ: ${{ vars.SCHEDULE_FREQ || 'daily' }}                  # 定时频率模式：daily（默认每天）| weekly（每周）| monthly（每月）
+  SCHEDULE_WEEKDAYS: ${{ vars.SCHEDULE_WEEKDAYS || 'sun' }}            # 每周几（仅 weekly 生效）：sun（周日）；多次用逗号如 sun,wed / mon,thu
+  SCHEDULE_MONTHDAYS: ${{ vars.SCHEDULE_MONTHDAYS || '1' }}            # 每月几号（仅 monthly 生效）：1（1号）；多次用逗号如 1,15 / 1,10,20
+  START_TIME: ${{ vars.START_TIME || '07:00' }}                        # 计划槽位起算时间（HH:MM，默认 07:00 UTC+8 = 23:00 UTC，对齐外部 07:07）
+  CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}       # 仅 daily 生效：检查周期（小时，1~720，默认 24=每天一次）
+  TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}                  # 时区偏移（-12~+14，支持 8 / +8 / -5 / 5.5 / UTC+8，默认 8）
+  HEARTBEAT_HOURS_UTC: '3,7,11,15,19,23'                               # 内置 4 小时心跳 UTC 小时列表（23:23 UTC = 07:23 UTC+8；需与下方 cron 一致）
+  HEARTBEAT_MINUTE: '23'                                               # 内置心跳分钟数（0~59，需与下方 on.schedule.cron 一致；选 23 避开整点高峰）
+  EARLY_GRACE_SECONDS: ${{ vars.EARLY_GRACE_SECONDS || '120' }}        # 定时提前触发宽容秒数（0~600，默认 120）
 
-  # ── 2. 显式版本号、失败重试退避与发布目标参数 ───────────────────────────────
-  WORKFLOW_VERSION: 'v32'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）
-  MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}    # 单周期最大自动重试次数（0~10，默认 3；填 0 关闭自动重试）
-  RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '1,2,4' }}  # 失败重试退避间隔（小时，逗号分隔，默认 1,2,4）
-  RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}          # 孤儿分支名称（Raw / jsDelivr CDN 线路与 state.json 持久化）
-  DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}   # 默认 Mihomo 内核版本（手动运行留空时自动沿用此项）
-
-  # ── 3. 参数化自定义网页规则集（统一产出 <PREFIX>.YAML / .LIST / .MRS）────────
+  # ── 2. 去重开关（控制规则去重与父子域收敛策略）────────────────────────────────
   # 说明：
-  #   - 统一处理流水线：网页抓取（可选）-> 黑名单剔除（exclude_domains）-> 自定义白名单合并（custom_domains，最高优先级）-> 父子域收敛去重；
+  #   - 无论选择何种模式，底层均强制执行「完全相同条目去重」（如双源重合行），避免 YAML/LIST 产生重复垃圾行并与 MRS 编译结果分裂。
+  #   - 切换去重开关会自动变更配置指纹，下次运行时自动触发受影响来源的增量重编。
+  #   - DOMAIN_DEDUP_MODE（适用于 CUSTOM_WEB_SOURCES 生成的 YAML / LIST / MRS；亦可在单个子项目 JSON 中设 "dedup_mode" 局部覆写）：
+  #       * smart      （默认推荐）：完全相同去重 + 父子域包含收敛（如 dns.he.net 归并入 he.net），
+  #                                但【显式保留】自定义录入的 DOMAIN, / full: 精确规则，不被父域后缀吸收；
+  #       * strict     （极致精简）：完全相同去重 + 父子域包含收敛 + 若自定义 DOMAIN, / full: 已被父域或同域后缀覆盖，也一并吸收清除（零语义冗余）；
+  #       * exact_only （仅同项去重）：仅去除完全相同的重复行，【关闭】父子域包含收敛（保留全部父域与子域明细，适合排障或人工审计）；
+  #       * off        （等价 exact_only）：关闭父子域收敛，仅保留底层完全相同行去重（语义别名，方便直觉关闭）。
+  #   - 注：三大 Loyalsoldier 上游仅产出 .mrs 二进制规则集，Mihomo 编译 Domain Trie 时本身已完成最优压缩去重，因此 DOMAIN_DEDUP_MODE 不干预上游原语义。
+  DOMAIN_DEDUP_MODE: ${{ vars.DOMAIN_DEDUP_MODE || 'smart' }}          # 域名去重模式：smart（默认）| strict | exact_only | off
+  #   - IP_CIDR_COLLAPSE（适用于 cn-blocked-domain 等 plain_ip 规则集）：
+  #       * true  （默认推荐）：开启 IP/CIDR 网段聚合去重（自动合并重叠与相邻 CIDR，生成最精简网段）；
+  #       * false （仅同项去重）：关闭网段聚合，仅去除完全相同的 IP/CIDR 行，保留原始拆分网段。
+  IP_CIDR_COLLAPSE: ${{ vars.IP_CIDR_COLLAPSE || 'true' }}             # IP/CIDR 网段聚合去重开关：true（默认）| false
+
+  # ── 3. 自定义域名与网页规则集（高频编辑区，统一产出 <PREFIX>.YAML / .LIST / .MRS）──
+  # 说明：
+  #   - 统一处理流水线：仓库/网页抓取（可选）-> 黑名单剔除（exclude_domains）-> 自定义白名单合并（custom_domains，最高优先级）-> 按去重开关收敛去重；
   #   - 支持新增任意子项目：只需在下方 CUSTOM_WEB_SOURCES 中追加一个 JSON 对象（id=子项目目录与Release标签、file_prefix=输出文件前缀）；
-  #   - parser 策略：openwrt_packages（OpenWrt 官方 GitHub 仓库 list + default/*.json 双源聚合）| openwrt_table（OpenWrt DokuWiki 表格）| html_links_main（正文 <main> 链接提取，自动忽略页头/页脚）| html_links_all | plain_text；
-  #   - on_fetch_fail 容错：fail（抓取失败则中止本源并触发重试）| fallback_custom（遭遇 WAF/网络异常时降级使用种子域+自定义列表，不阻断整条流水线）；
+  #   - 子项目可选字段枚举：
+  #       * parser        ：openwrt_packages（OpenWrt 官方 GitHub 仓库 list + default/*.json 双源聚合）
+  #                         | html_links_main（正文 <main>/<article> 链接提取，自动忽略页头/页脚）
+  #                         | html_links_all（页面全部链接提取）
+  #                         | plain_text（纯文本域名清单）
+  #       * on_fetch_fail ：fail（抓取失败则隔离报错、标红告警并触发退避重试）
+  #                         | fallback_custom（遭遇 WAF/网络异常时降级保留线上资产或使用种子域+自定义列表，不阻断整条流水线）
+  #       * dedup_mode    ：（可选）smart | strict | exact_only | off；省略时自动继承上方全局 DOMAIN_DEDUP_MODE
+  #       * browser_ua    ：true（使用 Chrome UA，抗 WAF）| false（使用工作流默认 UA）
+  #       * include_seed_host / strip_www：true | false
   #   - 通用通配符与网址转译规则（YAML / LIST / MRS 三格式严格对齐）：
   #       * *.google.com / https://*.google.com/... / +.google.com / .google.com / google.com / DOMAIN-SUFFIX,*.google.com
   #         -> 均视为通用后缀匹配：YAML 输出 '+.google.com' | LIST 输出 DOMAIN-SUFFIX,google.com | MRS 由 YAML 直接编译；
   #       * full:api.google.com / full:https://api.google.com/v1 / DOMAIN,api.google.com / - DOMAIN,api.google.com
-  #         -> 视为精确主机匹配：YAML 输出 'api.google.com' | LIST 输出 DOMAIN,api.google.com | MRS 由 YAML 直接编译（自定义精确匹配项默认固定保留，不被父域后缀吸收）；
+  #         -> 视为精确主机匹配：YAML 输出 'api.google.com' | LIST 输出 DOMAIN,api.google.com | MRS 由 YAML 直接编译；
   #       * 完整网址（如 https://www.schwab.co.uk/home）会自动提取规范化域名（strip_www=true 时后缀模式自动去除前导 www.）。
-  #   - 仓库 Variables 细粒度覆写/追加（无需改 YAML 即可微调）：
+  #   - 仓库 Variables 细粒度覆写/追加（无需改 YAML 即可微调，新增子项目亦支持同名 <ID>_* 自动发现）：
   #       * DDNS_SOURCE_URL / DDNS_EXCLUDE_DOMAINS / DDNS_CUSTOM_DOMAINS
   #       * SCHWAB_SOURCE_URL / SCHWAB_EXCLUDE_DOMAINS / SCHWAB_CUSTOM_DOMAINS
-  #       * CUSTOM_WEB_SOURCES（JSON 数组，按 id 追加或覆盖下方自定义子项目）
+  #       * CUSTOM_WEB_SOURCES（JSON 数组，按 id 追加或局部覆写下方自定义子项目）
   CUSTOM_WEB_SOURCES: |
     [
       {
@@ -102,10 +132,8 @@ env:
           "*.duckdns.org",
           "*.ddnsfree.com",
           "*.ooguy.com",
-          "DOMAIN,freedns.afraid.org",
           "DOMAIN,ipv4.cloudns.net",
-          "DOMAIN,duckdns.org",
-          "DOMAIN,api.dynu.com"
+          "DOMAIN,ipv6.cloudns.net"
         ]
       },
       {
@@ -148,7 +176,7 @@ env:
       }
     ]
   CUSTOM_WEB_SOURCES_EXTRA: ${{ vars.CUSTOM_WEB_SOURCES || '' }}
-  # 按子项目细粒度覆写/追加（与上方 CUSTOM_WEB_SOURCES 同名子项目合并；保留 DDNS_* 100% 向后兼容）
+  # 按子项目细粒度覆写/追加（与上方 CUSTOM_WEB_SOURCES 同名子项目合并；保留 DDNS_* / SCHWAB_* 向后兼容）
   DDNS_SOURCE_URL: ${{ vars.DDNS_SOURCE_URL || '' }}
   DDNS_EXCLUDE_DOMAINS_EXTRA: ${{ vars.DDNS_EXCLUDE_DOMAINS || '' }}
   DDNS_CUSTOM_DOMAINS_EXTRA: ${{ vars.DDNS_CUSTOM_DOMAINS || '' }}
@@ -156,13 +184,36 @@ env:
   SCHWAB_EXCLUDE_DOMAINS_EXTRA: ${{ vars.SCHWAB_EXCLUDE_DOMAINS || '' }}
   SCHWAB_CUSTOM_DOMAINS_EXTRA: ${{ vars.SCHWAB_CUSTOM_DOMAINS || '' }}
 
+  # ── 4. 其他参数（版本号、失败重试、发布目标、CDN 刷新与容错上限）──────────────
+  # 4.1 版本号、重试退避与发布目标参数：
+  #   - WORKFLOW_VERSION       ：显式工作流版本号（同步展示于日志、摘要、发布页、README、state.json）。
+  #   - MAX_RETRIES_PER_SLOT   ：单周期最大自动重试次数（0~10，默认 3；填 0 表示关闭周期内自动重试）。
+  #   - RETRY_BACKOFF_HOURS    ：失败重试退避间隔列表（小时，逗号分隔，每项 1~24，默认 4,4,8 与 4 小时心跳对齐，当日 11:23/15:23/23:23 完成 3 次重试）。
+  #   - RELEASE_BRANCH         ：孤儿分支名称（用于 Raw / jsDelivr CDN 线路与 state.json 持久化，严禁与仓库默认分支同名）。
+  #   - DEFAULT_MIHOMO_VERSION ：默认 Mihomo 内核版本（latest 表示自动追踪最新版，或填指定标签如 v1.19.10；手动触发留空时沿用此项）。
+  WORKFLOW_VERSION: 'v35'                                              # 显式工作流版本号
+  MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}        # 单周期最大自动重试次数（0~10，默认 3）
+  RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '4,4,8' }}      # 失败重试退避间隔（小时，逗号分隔，默认 4,4,8）
+  RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}              # 孤儿分支名称（默认 release）
+  DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}       # 默认 Mihomo 内核版本（latest 或具体标签如 v1.19.10）
+
+  # 4.2 CDN 缓存刷新与历史快照容错参数（进阶可选）：
+  #   - JSDELIVR_PURGE_ENABLED   ：true（默认，推送孤儿分支后尝试刷新 jsDelivr 缓存并带限流熔断）| false（关闭 CDN 主动刷新，节省耗时）。
+  #   - JSDELIVR_PURGE_DELAY_SEC ：推送孤儿分支后等待几秒再刷新 jsDelivr（0~15，默认 4 秒，避免源站尚未同步新 commit）。
+  #   - LKG_MAX_DOMAINS          ：fallback_custom 子项目写入 state.json 历史健康快照的最大域名数（0~5000，默认 2000；填 0 关闭快照写入，防止突破 GitHub Contents API 1 MB 上限）。
+  JSDELIVR_PURGE_ENABLED: ${{ vars.JSDELIVR_PURGE_ENABLED || 'true' }}  # 是否触发 jsDelivr CDN 增量刷新：true（默认）| false
+  JSDELIVR_PURGE_DELAY_SEC: ${{ vars.JSDELIVR_PURGE_DELAY_SEC || '4' }} # 刷新 jsDelivr 前的等待秒数（0~15，默认 4）
+  LKG_MAX_DOMAINS: ${{ vars.LKG_MAX_DOMAINS || '2000' }}                # 历史健康快照（LKG）上限条目数（0~5000，默认 2000）
+
 on:
   schedule:
-    # 每小时第 18 分钟触发 1 次轻量心跳（每天 24 次，避开整点 :00/:15/:30 高峰）；
-    # 注意：此处分钟数（18）必须与上方 env.HEARTBEAT_MINUTE 保持一致！
-    # 若外部 cron-job.org 在 07:07 已跑完今日 07:00 槽位，则 07:18 及当天其余心跳秒级跳过；
-    # 若外部漏跑或执行失败，将在 :18 心跳自动兜底补跑并按 1h -> 2h -> 4h（上限 3 次）退避重试。
-    - cron: "18 * * * *"
+    # 每 4 小时第 23 分钟触发一次轻量心跳（23:23 / 03:23 / 07:23 / 11:23 / 15:23 / 19:23 UTC = 07:23 / 11:23 / 15:23 / 19:23 / 23:23 / 03:23 UTC+8）：
+    #   - 正常情况：外部 cron-job.org 每天 07:07 (UTC+8) 完成更新并锁定今日 07:00 槽位，全天 6 次内置心跳全部秒级跳过；
+    #   - 漏跑兜底：若外部 07:07 未触发，16 分钟后的 07:23 (UTC+8) 心跳立即接管执行；
+    #   - 失败重试：若 07:07 或 07:23 失败，当日内按 4h -> 4h -> 8h 自动于 11:23 / 15:23 / 23:23 (UTC+8) 最多重试 3 次；
+    #   - 省额度且兼容热切换：每月仅 ~180 次轻量唤醒，且无需改 cron 即可通过顶部参数热切每天/每周/每月；
+    #   - 注意：此处小时与分钟必须与上方 env.HEARTBEAT_HOURS_UTC / env.HEARTBEAT_MINUTE 保持一致！
+    - cron: "23 3,7,11,15,19,23 * * *"
   workflow_dispatch:
     inputs:
       mihomo_version:
@@ -463,11 +514,11 @@ jobs:
           ]
           SOURCES_JSON_EOF
 
-      - name: 2. Init modular pipeline engine (v32)
+      - name: 2. Init modular pipeline engine (v35)
         run: |
           set -euo pipefail
           cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier & customizable web-domain bundles (v32).
+          """Self-contained modular pipeline engine for Loyalsoldier & customizable web-domain bundles (v35).
 
           Subcommands:
             schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
@@ -489,6 +540,7 @@ jobs:
           from __future__ import annotations
 
           import base64
+          import calendar
           import concurrent.futures
           import datetime
           import gzip
@@ -521,15 +573,28 @@ jobs:
           PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
           PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
 
-          DEFAULT_WORKFLOW_VERSION = "v32"
+          DEFAULT_WORKFLOW_VERSION = "v35"
           BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          LKG_MAX_DOMAINS = 2000
+          DEFAULT_LKG_MAX_DOMAINS = 2000
+          DEFAULT_EARLY_GRACE_SECONDS = 120
           DEFAULT_START_TIME = "07:00"
-          DEFAULT_HEARTBEAT_MINUTE = "18"
+          DEFAULT_HEARTBEAT_MINUTE = "23"
+          DEFAULT_HEARTBEAT_HOURS_UTC = "3,7,11,15,19,23"
+          SCHEDULE_FREQS = frozenset({"daily", "weekly", "monthly"})
+          WEEKDAY_MAP = {
+              "mon": 0, "monday": 0, "1": 0,
+              "tue": 1, "tues": 1, "tuesday": 1, "2": 1,
+              "wed": 2, "wednesday": 2, "3": 2,
+              "thu": 3, "thur": 3, "thurs": 3, "thursday": 3, "4": 3,
+              "fri": 4, "friday": 4, "5": 4,
+              "sat": 5, "saturday": 5, "6": 5,
+              "sun": 6, "sunday": 6, "7": 6, "0": 6,
+          }
+          WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+          DOMAIN_DEDUP_MODES = frozenset({"smart", "strict", "exact_only", "off"})
 
           WORKFLOW_VERSION = os.environ.get("WORKFLOW_VERSION", DEFAULT_WORKFLOW_VERSION).strip() or DEFAULT_WORKFLOW_VERSION
           API_BASE = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-          EARLY_GRACE_SECONDS = 120   # Allow up to 2 minutes early cron firing to hit the exact slot
 
           FAILURE_BANNER_START = "<!-- MRS-FAILURE-BANNER-START -->"
           FAILURE_BANNER_END = "<!-- MRS-FAILURE-BANNER-END -->"
@@ -556,28 +621,7 @@ jobs:
           BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
           ROOT_ALLOWED_FILES = frozenset({"README.md", "state.json", "checksums.sha256"})
           ARTIFACT_SUFFIXES = (".mrs", ".yaml", ".list")
-          DDNS_DEFAULT_URL = "https://openwrt.org/docs/guide-user/services/ddns/client"
           DDNS_MIN_OFFICIAL_DOMAINS = 20
-          DDNS_NON_DOMAIN_EXTS = frozenset({
-              "php", "html", "htm", "asp", "aspx", "jsp", "cgi", "txt", "md",
-              "json", "xml", "sh", "conf", "cfg", "ini", "pdf", "png", "jpg",
-              "jpeg", "gif", "svg", "css", "js", "zip", "gz", "tar", "ipk", "bin",
-          })
-          DDNS_IGNORED_HREF_HOSTS = frozenset({
-              "openwrt.org",
-              "wiki.openwrt.org",
-              "forum.openwrt.org",
-              "github.com",
-              "raw.githubusercontent.com",
-              "en.wikipedia.org",
-              "wikipedia.org",
-              "ietf.org",
-              "datatracker.ietf.org",
-              "rfc-editor.org",
-              "isc.org",
-              "bind9.net",
-              "dokuwiki.org",
-          })
           BRACKET_IP_RE = re.compile(r"^\[([^\]]+)\](?::\d+)?$")
           AUTH_HEADER_RE = re.compile(r"(?i)(AUTHORIZATION\s*:\s*(?:basic|bearer)\s+)\S+")
           IDN_DOT_TRANS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
@@ -650,6 +694,50 @@ jobs:
               return num
 
 
+          def parse_bool_env(env_name: str, default: bool) -> bool:
+              raw = os.environ.get(env_name, "").strip().lower()
+              if not raw:
+                  return default
+              if raw in ("1", "true", "yes", "on"):
+                  return True
+              if raw in ("0", "false", "no", "off"):
+                  return False
+              raise ValueError(f"Invalid boolean {env_name}='{raw}', expected true/false (or 1/0, yes/no, on/off)")
+
+
+          def parse_domain_dedup_mode(raw: str | None = None) -> str:
+              val = (os.environ.get("DOMAIN_DEDUP_MODE", "smart") if raw is None else str(raw)).strip().lower() or "smart"
+              if val not in DOMAIN_DEDUP_MODES:
+                  raise ValueError(
+                      f"Invalid DOMAIN_DEDUP_MODE '{val}', expected one of: smart, strict, exact_only, off"
+                  )
+              return val
+
+
+          def parse_early_grace_seconds(*, fallback_on_error: bool = False) -> int:
+              raw = os.environ.get("EARLY_GRACE_SECONDS", str(DEFAULT_EARLY_GRACE_SECONDS)).strip() or str(DEFAULT_EARLY_GRACE_SECONDS)
+              try:
+                  sec = int(raw)
+                  if not (0 <= sec <= 600):
+                      raise ValueError(f"EARLY_GRACE_SECONDS must be in 0..600, got: {sec}")
+                  return sec
+              except ValueError as exc:
+                  if fallback_on_error:
+                      return DEFAULT_EARLY_GRACE_SECONDS
+                  raise ValueError(f"Invalid EARLY_GRACE_SECONDS '{raw}', expected integer 0..600") from exc
+
+
+          def parse_lkg_max_domains() -> int:
+              raw = os.environ.get("LKG_MAX_DOMAINS", str(DEFAULT_LKG_MAX_DOMAINS)).strip() or str(DEFAULT_LKG_MAX_DOMAINS)
+              try:
+                  val = int(raw)
+              except ValueError as exc:
+                  raise ValueError(f"Invalid LKG_MAX_DOMAINS '{raw}', expected integer 0..5000") from exc
+              if not (0 <= val <= 5000):
+                  raise ValueError(f"LKG_MAX_DOMAINS must be in 0..5000, got: {val}")
+              return val
+
+
           def url_quote(segment: str) -> str:
               return urllib.parse.quote(segment, safe="")
 
@@ -702,6 +790,33 @@ jobs:
                   raise ValueError(f"Invalid HEARTBEAT_MINUTE '{val_str}', expected integer 0..59") from exc
 
 
+          def parse_heartbeat_hours_utc(raw: str | None = None, *, fallback_on_error: bool = False) -> list[int]:
+              val_str = (
+                  os.environ.get("HEARTBEAT_HOURS_UTC", DEFAULT_HEARTBEAT_HOURS_UTC) if raw is None else raw
+              ).strip() or DEFAULT_HEARTBEAT_HOURS_UTC
+              if val_str == "*":
+                  return list(range(24))
+              try:
+                  hours: set[int] = set()
+                  for tok in val_str.split(","):
+                      t = tok.strip()
+                      if not t:
+                          continue
+                      h = int(t)
+                      if not (0 <= h <= 23):
+                          raise ValueError(f"Hour out of range 0..23: {h}")
+                      hours.add(h)
+                  if not hours:
+                      raise ValueError("Empty HEARTBEAT_HOURS_UTC")
+                  return sorted(hours)
+              except ValueError as exc:
+                  if fallback_on_error:
+                      return [3, 7, 11, 15, 19, 23]
+                  raise ValueError(
+                      f"Invalid HEARTBEAT_HOURS_UTC '{val_str}', expected '*' or comma-separated UTC hours 0..23"
+                  ) from exc
+
+
           def parse_tz_offset(raw: str) -> float:
               cleaned = raw.strip().upper()
               if cleaned.startswith("UTC"):
@@ -728,7 +843,7 @@ jobs:
           def parse_backoff_hours(raw: str) -> list[int]:
               parts = [p.strip() for p in raw.split(",") if p.strip()]
               if not parts:
-                  return [1, 2, 4]
+                  return [4, 4, 8]
               result = []
               for p in parts:
                   try:
@@ -822,26 +937,41 @@ jobs:
               return dt.astimezone(datetime.timezone.utc)
 
 
-          def floor_to_heartbeat_utc(dt_utc: datetime.datetime, heartbeat_minute: int) -> datetime.datetime:
-              """Return the latest hourly :heartbeat_minute <= dt_utc."""
+          def floor_to_heartbeat_utc(
+              dt_utc: datetime.datetime,
+              heartbeat_minute: int,
+              heartbeat_hours_utc: list[int] | None = None,
+          ) -> datetime.datetime:
+              """Return the latest configured cron heartbeat <= dt_utc."""
+              hb_hours = set(heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True))
               t = dt_utc.astimezone(datetime.timezone.utc)
-              candidate = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
-              if candidate > t:
-                  candidate -= datetime.timedelta(hours=1)
-              return candidate
+              base = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
+              if base > t:
+                  base -= datetime.timedelta(hours=1)
+              for _ in range(48):
+                  if base.hour in hb_hours:
+                      return base
+                  base -= datetime.timedelta(hours=1)
+              return base
 
 
           def align_to_heartbeat_utc(
               target_utc: datetime.datetime,
               heartbeat_minute: int,
               allow_early_grace: bool = False,
+              heartbeat_hours_utc: list[int] | None = None,
           ) -> datetime.datetime:
-              """Return the first hourly :heartbeat_minute >= target_utc (optionally allowing EARLY_GRACE_SECONDS)."""
+              """Return the first configured cron heartbeat >= target_utc (optionally allowing EARLY_GRACE_SECONDS)."""
+              hb_hours = set(heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True))
               t = target_utc.astimezone(datetime.timezone.utc)
               if allow_early_grace:
-                  t = t - datetime.timedelta(seconds=EARLY_GRACE_SECONDS)
+                  t = t - datetime.timedelta(seconds=parse_early_grace_seconds(fallback_on_error=True))
               candidate = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
               if candidate < t:
+                  candidate += datetime.timedelta(hours=1)
+              for _ in range(48):
+                  if candidate.hour in hb_hours:
+                      return candidate
                   candidate += datetime.timedelta(hours=1)
               return candidate
 
@@ -851,22 +981,25 @@ jobs:
               attempt_num: int,
               backoff_hours: list[int],
               heartbeat_minute: int,
+              heartbeat_hours_utc: list[int] | None = None,
           ) -> tuple[datetime.datetime, int]:
-              """Compute next retry UTC aligned to :heartbeat_minute without cron-jitter backoff inflation."""
+              """Compute next retry UTC aligned to actual cron heartbeat without cron-jitter backoff inflation."""
+              hb_hours = heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True)
               idx = min(max(attempt_num - 1, 0), len(backoff_hours) - 1)
               delay_h = backoff_hours[idx]
               now_u = now_utc.astimezone(datetime.timezone.utc)
 
-              base_hb = floor_to_heartbeat_utc(now_u, heartbeat_minute)
+              base_hb = floor_to_heartbeat_utc(now_u, heartbeat_minute, hb_hours)
               jitter_min = (now_u - base_hb).total_seconds() / 60.0
               if jitter_min <= 30.0:
-                  aligned = base_hb + datetime.timedelta(hours=delay_h)
+                  raw_target = base_hb + datetime.timedelta(hours=delay_h)
+                  aligned = align_to_heartbeat_utc(raw_target, heartbeat_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours)
               else:
-                  aligned = align_to_heartbeat_utc(now_u + datetime.timedelta(hours=delay_h), heartbeat_minute, allow_early_grace=True)
+                  aligned = align_to_heartbeat_utc(now_u + datetime.timedelta(hours=delay_h), heartbeat_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours)
 
               min_allowed = now_u + datetime.timedelta(minutes=15)
               if aligned < min_allowed:
-                  aligned = align_to_heartbeat_utc(min_allowed, heartbeat_minute)
+                  aligned = align_to_heartbeat_utc(min_allowed, heartbeat_minute, heartbeat_hours_utc=hb_hours)
               return aligned, delay_h
 
 
@@ -1074,12 +1207,55 @@ jobs:
 
 
           # ==============================================================================
-          # Stage 1: Parameterized Schedule Gatekeeper (with Backoff & Retry Cap)
+          # Stage 1: Parameterized Schedule Gatekeeper (Weekly / Daily / Monthly + Backoff)
           # ==============================================================================
+          def parse_schedule_freq(raw: str | None = None) -> str:
+              val = (os.environ.get("SCHEDULE_FREQ", "daily") if raw is None else raw).strip().lower() or "weekly"
+              if val not in SCHEDULE_FREQS:
+                  raise ValueError(f"Invalid SCHEDULE_FREQ '{val}', expected one of: weekly, daily, monthly")
+              return val
+
+
+          def parse_schedule_weekdays(raw: str | None = None) -> list[int]:
+              val = (os.environ.get("SCHEDULE_WEEKDAYS", "sun") if raw is None else raw).strip() or "sun"
+              days: set[int] = set()
+              for part in re.split(r"[\s,;]+", val):
+                  tok = part.strip().lower()
+                  if not tok:
+                      continue
+                  if tok not in WEEKDAY_MAP:
+                      raise ValueError(
+                          f"Invalid SCHEDULE_WEEKDAYS item '{part}', expected mon/tue/wed/thu/fri/sat/sun or 1..7"
+                      )
+                  days.add(WEEKDAY_MAP[tok])
+              if not days:
+                  raise ValueError("SCHEDULE_WEEKDAYS cannot be empty when SCHEDULE_FREQ='weekly'")
+              return sorted(days)
+
+
+          def parse_schedule_monthdays(raw: str | None = None) -> list[int]:
+              val = (os.environ.get("SCHEDULE_MONTHDAYS", "1") if raw is None else raw).strip() or "1"
+              days: set[int] = set()
+              for part in re.split(r"[\s,;]+", val):
+                  tok = part.strip()
+                  if not tok:
+                      continue
+                  try:
+                      d = int(tok)
+                  except ValueError as exc:
+                      raise ValueError(f"Invalid SCHEDULE_MONTHDAYS item '{part}', expected integer 1..31") from exc
+                  if not (1 <= d <= 31):
+                      raise ValueError(f"SCHEDULE_MONTHDAYS values must be in 1..31, got: {d}")
+                  days.add(d)
+              if not days:
+                  raise ValueError("SCHEDULE_MONTHDAYS cannot be empty when SCHEDULE_FREQ='monthly'")
+              return sorted(days)
+
+
           def parse_start_time(value: str) -> tuple[int, int]:
               m = TIME_RE.fullmatch(value.strip())
               if not m:
-                  raise ValueError(f"Invalid START_TIME '{value}', expected HH:MM (e.g. 07:00 or 10:15)")
+                  raise ValueError(f"Invalid START_TIME '{value}', expected HH:MM (e.g. 10:00 or 07:00)")
               hour, minute = int(m.group(1)), int(m.group(2))
               if not (0 <= hour <= 23 and 0 <= minute <= 59):
                   raise ValueError(f"START_TIME out of range: '{value}'")
@@ -1092,10 +1268,28 @@ jobs:
               except ValueError as exc:
                   raise ValueError(f"Invalid CHECK_INTERVAL_HOURS '{value}'") from exc
               if not (1.0 <= hours <= 720.0):
-                  raise ValueError(
-                      f"CHECK_INTERVAL_HOURS must be in [1, 720] (matches hourly cron heartbeat), got: {hours}"
-                  )
+                  raise ValueError(f"CHECK_INTERVAL_HOURS must be in [1, 720], got: {hours}")
               return hours
+
+
+          def format_schedule_summary_label(
+              freq: str,
+              start_time_norm: str,
+              tz_label: str,
+              *,
+              interval_display: str = "24",
+              weekdays: list[int] | None = None,
+              monthdays: list[int] | None = None,
+          ) -> str:
+              if freq == "weekly":
+                  wd_str = " / ".join(WEEKDAY_CN[d] for d in (weekdays or [6]))
+                  return f"每周（{wd_str}）{start_time_norm} ({tz_label})"
+              if freq == "monthly":
+                  md_str = " / ".join(f"{d}日" for d in (monthdays or [1]))
+                  return f"每月（{md_str}）{start_time_norm} ({tz_label})"
+              if interval_display == "24":
+                  return f"每天 {start_time_norm} ({tz_label})"
+              return f"每 {interval_display} 小时，起始 {start_time_norm} ({tz_label})"
 
 
           def compute_slots(
@@ -1104,10 +1298,48 @@ jobs:
               start_hour: int,
               start_minute: int,
               tz_offset: float,
-              grace_seconds: int = EARLY_GRACE_SECONDS,
+              grace_seconds: int | None = None,
+              *,
+              freq: str = "daily",
+              weekdays: list[int] | None = None,
+              monthdays: list[int] | None = None,
           ) -> tuple[datetime.datetime, datetime.datetime]:
+              eff_grace = parse_early_grace_seconds(fallback_on_error=True) if grace_seconds is None else grace_seconds
               tz_local = tz_from_offset(tz_offset)
-              now_local = (now_utc + datetime.timedelta(seconds=grace_seconds)).astimezone(tz_local)
+              now_local = (now_utc + datetime.timedelta(seconds=eff_grace)).astimezone(tz_local)
+
+              if freq == "weekly":
+                  wd_set = set(weekdays or [6])
+                  base_date = now_local.date()
+                  candidates = []
+                  for delta in range(-7, 8):
+                      d = base_date + datetime.timedelta(days=delta)
+                      if d.weekday() in wd_set:
+                          candidates.append(datetime.datetime(d.year, d.month, d.day, start_hour, start_minute, 0, tzinfo=tz_local))
+                  candidates.sort()
+                  past = [c for c in candidates if c <= now_local]
+                  future = [c for c in candidates if c > now_local]
+                  return past[-1], future[0]
+
+              if freq == "monthly":
+                  md_list = monthdays or [1]
+                  y, m = now_local.year, now_local.month
+                  ym_list = [
+                      (y - 1, 12) if m == 1 else (y, m - 1),
+                      (y, m),
+                      (y + 1, 1) if m == 12 else (y, m + 1),
+                  ]
+                  cand_set: set[datetime.datetime] = set()
+                  for cy, cm in ym_list:
+                      last_day = calendar.monthrange(cy, cm)[1]
+                      for d in md_list:
+                          eff_d = min(d, last_day)
+                          cand_set.add(datetime.datetime(cy, cm, eff_d, start_hour, start_minute, 0, tzinfo=tz_local))
+                  candidates = sorted(cand_set)
+                  past = [c for c in candidates if c <= now_local]
+                  future = [c for c in candidates if c > now_local]
+                  return past[-1], future[0]
+
               interval_sec = interval_hours * 3600.0
               anchor_local = datetime.datetime(2026, 1, 1, start_hour, start_minute, 0, tzinfo=tz_local)
               elapsed_sec = (now_local - anchor_local).total_seconds()
@@ -1131,18 +1363,35 @@ jobs:
               event_name = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
               release_branch = validate_release_branch(os.environ.get("RELEASE_BRANCH", "release"))
 
+              freq = parse_schedule_freq()
+              weekdays = parse_schedule_weekdays() if freq == "weekly" else []
+              monthdays = parse_schedule_monthdays() if freq == "monthly" else []
               hb_minute = parse_heartbeat_minute()
+              hb_hours_utc = parse_heartbeat_hours_utc()
+              early_grace_sec = parse_early_grace_seconds()
               interval_hours = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
               start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", DEFAULT_START_TIME))
               start_time_norm = f"{start_hour:02d}:{start_minute:02d}"
               tz_offset = parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
               tz_label = format_tz_label(tz_offset)
               max_retries = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
-              backoff_hours = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "1,2,4"))
+              backoff_hours = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "4,4,8"))
 
               now_utc = get_now_utc()
-              current_slot, next_slot = compute_slots(now_utc, interval_hours, start_hour, start_minute, tz_offset)
-              next_trigger_utc = align_to_heartbeat_utc(next_slot, hb_minute, allow_early_grace=True)
+              current_slot, next_slot = compute_slots(
+                  now_utc,
+                  interval_hours,
+                  start_hour,
+                  start_minute,
+                  tz_offset,
+                  grace_seconds=early_grace_sec,
+                  freq=freq,
+                  weekdays=weekdays,
+                  monthdays=monthdays,
+              )
+              next_trigger_utc = align_to_heartbeat_utc(
+                  next_slot, hb_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours_utc
+              )
               _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
               now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
 
@@ -1198,7 +1447,7 @@ jobs:
                                       f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已达自动重试上限"
                                       f"（{min(attempts, max_retries)}/{max_retries}），等待下次计划触发 {next_trigger_local}"
                                   )
-                          elif next_retry_dt is not None and (now_utc + datetime.timedelta(seconds=EARLY_GRACE_SECONDS)) < next_retry_dt:
+                          elif next_retry_dt is not None and (now_utc + datetime.timedelta(seconds=early_grace_sec)) < next_retry_dt:
                               _, nr_local, _ = format_dt_pair(next_retry_dt, tz_offset)
                               should_run = False
                               reason = (
@@ -1238,6 +1487,14 @@ jobs:
                   effective_slot = prev_slot_dt
 
               interval_display = str(int(interval_hours)) if interval_hours.is_integer() else f"{interval_hours:g}"
+              schedule_label = format_schedule_summary_label(
+                  freq,
+                  start_time_norm,
+                  tz_label,
+                  interval_display=interval_display,
+                  weekdays=weekdays,
+                  monthdays=monthdays,
+              )
               schedule_ctx = {
                   "workflow_version": WORKFLOW_VERSION,
                   "should_run": should_run,
@@ -1248,6 +1505,11 @@ jobs:
                   "max_retries": max_retries,
                   "backoff_hours": backoff_hours,
                   "heartbeat_minute": hb_minute,
+                  "heartbeat_hours_utc": hb_hours_utc,
+                  "schedule_freq": freq,
+                  "schedule_weekdays": weekdays,
+                  "schedule_monthdays": monthdays,
+                  "schedule_label": schedule_label,
                   "reason": reason,
                   "event_name": event_name,
                   "event_label": describe_event(event_name),
@@ -1274,7 +1536,7 @@ jobs:
               save_json(WORK_DIR / "schedule_ctx.json", schedule_ctx)
 
               print(f"Workflow ver:    {WORKFLOW_VERSION}")
-              print(f"Schedule config: every {interval_display}h starting at {start_time_norm} ({tz_label}), hb=:{hb_minute:02d}, max_retries={max_retries}, backoff={backoff_hours}h")
+              print(f"Schedule plan:   {schedule_label}, hb_utc={hb_hours_utc} :{hb_minute:02d}, max_retries={max_retries}, backoff={backoff_hours}h")
               print(f"Current time:    {now_dual_str}")
               print(f"Current slot:    {schedule_ctx['current_slot_local']} | Next trigger: {next_trigger_local}")
               print(f"Last slot:       {prev_slot_iso or 'none'}")
@@ -1287,74 +1549,14 @@ jobs:
                   "timezone_label": tz_label,
                   "start_time_norm": start_time_norm,
                   "interval_display": interval_display,
+                  "schedule_label": schedule_label,
                   "workflow_version": WORKFLOW_VERSION,
               })
 
 
           # ==============================================================================
-          # OpenWrt DDNS Wiki Scraper & Custom DDNS Domain Parser
+          # Custom Web Domain Bundles Scraper & Parser
           # ==============================================================================
-          class _OpenWrtTableParser(html.parser.HTMLParser):
-              """Extract all HTML tables while stripping <sup> footnotes and collecting cell text + external hrefs."""
-
-              def __init__(self) -> None:
-                  super().__init__(convert_charrefs=True)
-                  self.tables: list[list[list[dict[str, Any]]]] = []
-                  self._table_depth = 0
-                  self._cur_table: list[list[dict[str, Any]]] | None = None
-                  self._cur_row: list[dict[str, Any]] | None = None
-                  self._cur_cell: dict[str, Any] | None = None
-                  self._sup_depth = 0
-
-              def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                  t = tag.lower()
-                  if t == "table":
-                      self._table_depth += 1
-                      if self._table_depth == 1:
-                          self._cur_table = []
-                  elif self._table_depth == 1:
-                      if t == "tr":
-                          self._cur_row = []
-                      elif t in ("td", "th") and self._cur_row is not None:
-                          self._cur_cell = {"tag": t, "text_parts": [], "hrefs": []}
-                      elif t == "sup" and self._cur_cell is not None:
-                          self._sup_depth += 1
-                      elif t == "a" and self._cur_cell is not None and self._sup_depth == 0:
-                          attr_map = {k.lower(): (v or "") for k, v in attrs}
-                          href = attr_map.get("href", "").strip()
-                          cls = attr_map.get("class", "").lower()
-                          if href.startswith(("http://", "https://")) and "fn_top" not in cls:
-                              self._cur_cell["hrefs"].append(href)
-                      elif t == "br" and self._cur_cell is not None and self._sup_depth == 0:
-                          self._cur_cell["text_parts"].append(" ")
-
-              def handle_endtag(self, tag: str) -> None:
-                  t = tag.lower()
-                  if t == "table":
-                      if self._table_depth == 1 and self._cur_table is not None:
-                          self.tables.append(self._cur_table)
-                          self._cur_table = None
-                      self._table_depth = max(0, self._table_depth - 1)
-                  elif self._table_depth == 1:
-                      if t == "sup" and self._sup_depth > 0:
-                          self._sup_depth -= 1
-                      elif t in ("td", "th") and self._cur_cell is not None and self._cur_row is not None:
-                          self._cur_row.append({
-                              "tag": self._cur_cell["tag"],
-                              "text": "".join(self._cur_cell["text_parts"]),
-                              "hrefs": self._cur_cell["hrefs"],
-                          })
-                          self._cur_cell = None
-                      elif t == "tr" and self._cur_row is not None and self._cur_table is not None:
-                          if self._cur_row:
-                              self._cur_table.append(self._cur_row)
-                          self._cur_row = None
-
-              def handle_data(self, data: str) -> None:
-                  if self._table_depth == 1 and self._cur_cell is not None and self._sup_depth == 0:
-                      self._cur_cell["text_parts"].append(data)
-
-
           class _HtmlLinksExtractor(html.parser.HTMLParser):
               """Extract <a href> URLs from HTML with void-tag & ARIA-role safe tag-stack depth tracking."""
 
@@ -1510,138 +1712,7 @@ jobs:
               return norm
 
 
-          def _normalize_public_ddns_domain(raw_token: str) -> str | None:
-              return _normalize_public_domain(raw_token, strip_www=False)
-
-
-          def _is_ddns_providers_header(text: str) -> bool:
-              low = " ".join(text.lower().split())
-              if "ddns-scripts" in low and ("dynamic dns" in low or "service providers" in low or "out of the box" in low):
-                  return True
-              if "ddns-scripts" in low and ("動態dns" in low.replace(" ", "") or "动态dns" in low.replace(" ", "")):
-                  return True
-              return False
-
-
-          def _is_non_domain_file_token(token: str) -> bool:
-              clean = token.strip().strip(".,;:()[]{}<>\'\"`").lower()
-              if "." not in clean:
-                  return True
-              ext = clean.rsplit(".", 1)[-1]
-              return ext in DDNS_NON_DOMAIN_EXTS
-
-
-          def _extract_domains_from_cell(text: str, hrefs: list[str]) -> set[str]:
-              found: set[str] = set()
-              cleaned = re.sub(r"\b\d+\)", " ", text)
-              for token in re.split(r"[\s,;()\[\]{}<>|]+", cleaned):
-                  if "." not in token:
-                      continue
-                  if "://" not in token and "/" in token:
-                      sub_tokens = [p for p in token.split("/") if p]
-                      if len(sub_tokens) >= 2 and all(("." in p and not _is_non_domain_file_token(p)) for p in sub_tokens):
-                          candidates = sub_tokens
-                      else:
-                          candidates = sub_tokens[:1]
-                  else:
-                      candidates = [token]
-                  for cand in candidates:
-                      if "://" not in cand and _is_non_domain_file_token(cand):
-                          continue
-                      dom = _normalize_public_ddns_domain(cand)
-                      if dom:
-                          found.add(dom)
-
-              if not found and hrefs:
-                  low_text = text.lower()
-                  if "nsupdate" in low_text and "bind" in low_text:
-                      return found
-                  for href in hrefs:
-                      host = (urllib.parse.urlsplit(href).hostname or "").lower().strip(".")
-                      if host.startswith("www.") and host.count(".") >= 2:
-                          host = host[4:]
-                      if not host or host in DDNS_IGNORED_HREF_HOSTS or any(host.endswith("." + h) for h in DDNS_IGNORED_HREF_HOSTS):
-                          continue
-                      dom = _normalize_public_ddns_domain(host)
-                      if dom:
-                          found.add(dom)
-              return found
-
-
-          def extract_openwrt_ddns_domains_from_html(html_text: str) -> list[str]:
-              parser = _OpenWrtTableParser()
-              parser.feed(html_text)
-              parser.close()
-
-              target_table = None
-              for table in parser.tables:
-                  if not table:
-                      continue
-                  first_row_text = " ".join(cell["text"] for cell in table[0])
-                  if _is_ddns_providers_header(first_row_text):
-                      target_table = table
-                      break
-
-              if not target_table:
-                  raise RuntimeError("Could not locate OpenWrt ddns-scripts supported providers table in HTML page")
-
-              domains: set[str] = set()
-              for row in target_table[1:]:
-                  for cell in row:
-                      if cell["tag"] == "th" and _is_ddns_providers_header(cell["text"]):
-                          continue
-                      domains.update(_extract_domains_from_cell(cell["text"], cell["hrefs"]))
-
-              if len(domains) < DDNS_MIN_OFFICIAL_DOMAINS:
-                  raise RuntimeError(
-                      f"Extracted too few OpenWrt DDNS domains ({len(domains)} < {DDNS_MIN_OFFICIAL_DOMAINS}); page layout may have changed"
-                  )
-              return sorted(domains)
-
-
-          def extract_openwrt_ddns_domains_from_raw(raw_wiki: str) -> list[str]:
-              """Fallback parser for DokuWiki '?do=export_raw' markup."""
-              lines = raw_wiki.splitlines()
-              in_table = False
-              domains: set[str] = set()
-              for raw_line in lines:
-                  s = raw_line.strip()
-                  if not in_table:
-                      if s.startswith(("^", "|")) and _is_ddns_providers_header(s):
-                          in_table = True
-                      continue
-                  if not s.startswith(("^", "|")):
-                      break
-                  # Remove DokuWiki inline footnotes ((...))
-                  no_fn = re.sub(r"\(\(.*?\)\)", " ", s)
-                  for cell_raw in re.split(r"[|^]", no_fn):
-                      cell_raw = cell_raw.strip()
-                      if not cell_raw:
-                          continue
-                      hrefs: list[str] = []
-
-                      def _repl_link(m: re.Match) -> str:
-                          inner = m.group(1)
-                          if "|" in inner:
-                              target, label = inner.split("|", 1)
-                          else:
-                              target, label = inner, inner
-                          target = target.strip()
-                          if target.startswith(("http://", "https://")):
-                              hrefs.append(target)
-                          return f" {label.strip()} "
-
-                      cell_text = re.sub(r"\[\[([^\]]+)\]\]", _repl_link, cell_raw)
-                      domains.update(_extract_domains_from_cell(cell_text, hrefs))
-
-              if len(domains) < DDNS_MIN_OFFICIAL_DOMAINS:
-                  raise RuntimeError(
-                      f"Extracted too few OpenWrt DDNS domains from raw wiki ({len(domains)} < {DDNS_MIN_OFFICIAL_DOMAINS})"
-                  )
-              return sorted(domains)
-
-
-          WEB_BUNDLE_PARSERS = frozenset({"openwrt_packages", "openwrt_table", "html_links_main", "html_links_all", "plain_text"})
+          WEB_BUNDLE_PARSERS = frozenset({"openwrt_packages", "html_links_main", "html_links_all", "plain_text"})
 
 
           def is_web_bundle_source(src: dict) -> bool:
@@ -1709,6 +1780,7 @@ jobs:
                       "file_prefix": file_prefix,
                       "fetch_urls": fetch_urls,
                       "parser": parser,
+                      "dedup_mode": parse_domain_dedup_mode(item["dedup_mode"]) if str(item.get("dedup_mode") or "").strip() else "",
                       "min_scraped": safe_int(item.get("min_scraped"), default=(1 if fetch_urls else 0), min_val=0),
                       "browser_ua": bool(item.get("browser_ua", parser in ("html_links_main", "html_links_all"))),
                       "on_fetch_fail": on_fetch_fail,
@@ -1916,19 +1988,36 @@ jobs:
               return False
 
 
+          def get_source_dedup_mode(src: dict) -> str:
+              cfg = as_dict(src.get("bundle_config"))
+              local_mode = str(cfg.get("dedup_mode") or "").strip()
+              return parse_domain_dedup_mode(local_mode) if local_mode else parse_domain_dedup_mode()
+
+
           def collapse_domain_entries(
               entries: list[tuple[str, str]],
               *,
+              dedup_mode: str = "smart",
               pinned_exact: set[str] | None = None,
           ) -> tuple[list[tuple[str, str]], int]:
-              """Absorb redundant child suffix rules and unpinned exact rules covered by a parent suffix rule.
+              """Deduplicate and optionally collapse parent/child domain entries according to dedup_mode.
 
-              Explicit custom exact rules (DOMAIN, / full:) in pinned_exact are preserved verbatim in output files.
+              Modes:
+                - smart      : exact dedup + collapse child suffixes + preserve pinned custom exact rules (DOMAIN, / full:)
+                - strict     : exact dedup + collapse child suffixes + absorb ALL exact rules covered by a parent/same suffix
+                - exact_only : exact dedup only (no parent-child hierarchy collapse)
+                - off        : alias of exact_only (keeps exact duplicate hygiene to prevent YAML/LIST/MRS divergence)
               """
+              mode = parse_domain_dedup_mode(dedup_mode)
               suffix_raw = sorted({d for k, d in entries if k == "suffix" and not _is_bare_public_suffix(d)}, key=lambda d: (d.count("."), d))
               exact_raw = sorted({d for k, d in entries if k == "exact" and not _is_bare_public_suffix(d)})
-              pinned = pinned_exact or set()
 
+              if mode in ("exact_only", "off"):
+                  merged = [("suffix", d) for d in suffix_raw] + [("exact", d) for d in exact_raw]
+                  merged.sort(key=lambda x: (x[1], 0 if x[0] == "suffix" else 1))
+                  return merged, 0
+
+              pinned = (pinned_exact or set()) if mode == "smart" else set()
               kept_suffix: set[str] = set()
               absorbed = 0
 
@@ -2052,8 +2141,8 @@ jobs:
               """Unified fetch/parse/filter/merge/collapse pipeline with LKG snapshot protection."""
               sid = src["id"]
               cfg = as_dict(src.get("bundle_config"))
-              parser = str(cfg.get("parser") or ("openwrt_table" if src.get("source_type") == "openwrt_ddns" else "html_links_main")).lower()
-              min_scraped = safe_int(cfg.get("min_scraped"), default=(DDNS_MIN_OFFICIAL_DOMAINS if parser in ("openwrt_table", "openwrt_packages") else 1), min_val=0)
+              parser = str(cfg.get("parser") or ("openwrt_packages" if src.get("source_type") == "openwrt_ddns" else "html_links_main")).lower()
+              min_scraped = safe_int(cfg.get("min_scraped"), default=(DDNS_MIN_OFFICIAL_DOMAINS if parser == "openwrt_packages" else 1), min_val=0)
               browser_ua = bool(cfg.get("browser_ua", parser in ("html_links_main", "html_links_all")))
               req_ua = BROWSER_USER_AGENT if browser_ua else None
               on_fetch_fail = str(cfg.get("on_fetch_fail") or "fail").lower()
@@ -2103,48 +2192,6 @@ jobs:
                       except Exception as exc:
                           failed_url_count += 1
                           fetch_errors.append(f"Package source failed ({url}): {exc}")
-                  elif parser == "openwrt_table":
-                      html_dest = RAW_DIR / sid / f"page_{idx}.html"
-                      raw_dest = RAW_DIR / sid / f"page_{idx}.dokuwiki"
-                      got_domains: list[str] = []
-                      url_errs: list[str] = []
-                      try:
-                          download_file(
-                              url,
-                              html_dest,
-                              max_time=45,
-                              retries=2,
-                              compressed=True,
-                              user_agent=req_ua,
-                              extra_headers=["Accept-Language: en-US,en;q=0.9"],
-                          )
-                          got_domains = extract_openwrt_ddns_domains_from_html(
-                              html_dest.read_text(encoding="utf-8", errors="ignore")
-                          )
-                      except Exception as exc:
-                          url_errs.append(f"HTML parse failed ({url}): {exc}")
-                      if not got_domains:
-                          sep = "&" if "?" in url else "?"
-                          raw_url = f"{url}{sep}do=export_raw"
-                          try:
-                              download_file(
-                                  raw_url,
-                                  raw_dest,
-                                  max_time=45,
-                                  retries=2,
-                                  compressed=True,
-                                  user_agent=req_ua,
-                                  extra_headers=["Accept-Language: en-US,en;q=0.9"],
-                              )
-                              got_domains = extract_openwrt_ddns_domains_from_raw(
-                                  raw_dest.read_text(encoding="utf-8", errors="ignore")
-                              )
-                          except Exception as exc:
-                              url_errs.append(f"Raw export failed ({url}): {exc}")
-                      if not got_domains:
-                          failed_url_count += 1
-                          fetch_errors.extend(url_errs or [f"No domains extracted ({url})"])
-                      scraped_set.update(got_domains)
                   else:
                       page_dest = RAW_DIR / sid / f"page_{idx}.dat"
                       try:
@@ -2211,13 +2258,14 @@ jobs:
                               scraped_set.add(seed_dom)
 
               official_domains = sorted(scraped_set)
-              if on_fetch_fail == "fallback_custom":
+              lkg_cap = parse_lkg_max_domains()
+              if on_fetch_fail == "fallback_custom" and lkg_cap > 0:
                   lkg_candidate = official_domains if not fetch_degraded else clean_prev_lkg
-                  if len(lkg_candidate) <= LKG_MAX_DOMAINS:
+                  if len(lkg_candidate) <= lkg_cap:
                       last_good_scraped = lkg_candidate
                   else:
                       print(
-                          f"  WARN: [{sid}] scraped {len(lkg_candidate)} domains exceeds LKG cap ({LKG_MAX_DOMAINS}); "
+                          f"  WARN: [{sid}] scraped {len(lkg_candidate)} domains exceeds LKG cap ({lkg_cap}); "
                           f"skipping state.json LKG persistence to protect 1 MB API limit."
                       )
                       last_good_scraped = []
@@ -2241,9 +2289,12 @@ jobs:
               if custom_skipped:
                   print(f"  WARN: [{sid}] skipped {custom_skipped} invalid custom entries: {custom_bad_samples}")
 
+              dedup_mode = get_source_dedup_mode(src)
               pinned_exact = {d for k, d in custom_entries if k == "exact"}
               combined = [("suffix", d) for d in filtered_official] + list(custom_entries)
-              merged_entries, collapsed_count = collapse_domain_entries(combined, pinned_exact=pinned_exact)
+              merged_entries, collapsed_count = collapse_domain_entries(
+                  combined, dedup_mode=dedup_mode, pinned_exact=pinned_exact
+              )
 
               if not merged_entries:
                   raise RuntimeError(f"Source [{sid}] produced 0 valid domain entries after filtering/merging")
@@ -2255,6 +2306,7 @@ jobs:
                   "source_url": primary_url,
                   "fetch_urls": fetch_urls,
                   "parser": parser,
+                  "dedup_mode": dedup_mode,
                   "file_prefix": str(cfg.get("file_prefix") or src["rules"][0]["out"]),
                   "fetch_degraded": fetch_degraded,
                   "lkg_used": lkg_used,
@@ -2333,12 +2385,15 @@ jobs:
                   exclude_entries, _, _ = parse_custom_domain_entries(get_bundle_exclude_raw_text(source), strip_www=strip_www)
                   custom_entries, _, _ = parse_custom_domain_entries(get_bundle_custom_raw_text(source), strip_www=strip_www)
                   fp_obj["bundle_file_prefix"] = str(cfg.get("file_prefix") or source["rules"][0]["out"])
-                  fp_obj["bundle_parser"] = str(cfg.get("parser") or "openwrt_table")
+                  fp_obj["bundle_parser"] = str(cfg.get("parser") or "openwrt_packages")
+                  fp_obj["bundle_dedup_mode"] = get_source_dedup_mode(source)
                   fp_obj["bundle_fetch_urls"] = get_bundle_fetch_urls(source)
                   fp_obj["bundle_include_seed_host"] = bool(cfg.get("include_seed_host", False))
                   fp_obj["bundle_strip_www"] = strip_www
                   fp_obj["bundle_exclude_entries"] = [f"{k}:{d}" for k, d in exclude_entries]
                   fp_obj["bundle_custom_entries"] = [f"{k}:{d}" for k, d in custom_entries]
+              elif any(r.get("mode") == "plain_ip" for r in source["rules"]):
+                  fp_obj["ip_cidr_collapse"] = parse_bool_env("IP_CIDR_COLLAPSE", True)
               payload = json.dumps(fp_obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
               return hashlib.sha256(payload).hexdigest()
 
@@ -2493,7 +2548,6 @@ jobs:
                       continue
 
                   try:
-                      source_type = src.get("source_type", "github_repo")
                       bundle_meta: dict[str, Any] | None = None
                       commit_tree_sha: str | None = None
 
@@ -2511,6 +2565,7 @@ jobs:
                               "source_url": bundle_data["source_url"],
                               "fetch_urls": bundle_data.get("fetch_urls", []),
                               "parser": bundle_data.get("parser", ""),
+                              "dedup_mode": bundle_data.get("dedup_mode", get_source_dedup_mode(src)),
                               "file_prefix": bundle_data.get("file_prefix", src["rules"][0]["out"]),
                               "fetch_degraded": bool(bundle_data.get("fetch_degraded", False)),
                               "lkg_used": bool(bundle_data.get("lkg_used", False)),
@@ -2967,9 +3022,12 @@ jobs:
                       continue
                   for net in nets:
                       (v4_nets if isinstance(net, ipaddress.IPv4Network) else v6_nets).append(net)
-              collapsed = [str(n) for n in ipaddress.collapse_addresses(v4_nets)] + [
-                  str(n) for n in ipaddress.collapse_addresses(v6_nets)
-              ]
+              if parse_bool_env("IP_CIDR_COLLAPSE", True):
+                  collapsed = [str(n) for n in ipaddress.collapse_addresses(v4_nets)] + [
+                      str(n) for n in ipaddress.collapse_addresses(v6_nets)
+                  ]
+              else:
+                  collapsed = [str(n) for n in sorted(set(v4_nets))] + [str(n) for n in sorted(set(v6_nets))]
               dst.parent.mkdir(parents=True, exist_ok=True)
               dst.write_text("\n".join(collapsed) + ("\n" if collapsed else ""), encoding="utf-8")
               return len(collapsed), skipped, samples
@@ -3131,7 +3189,7 @@ jobs:
                       "url": src_url,
                       "behavior": "classical (list)",
                       "mode": "web_domain_bundle",
-                      "desc": "通用文本规则列表（`DOMAIN-SUFFIX,domain` / `DOMAIN,domain` 格式，适用 Clash / Surge / Shadowrocket / Quantumult X）",
+                      "desc": "通用文本规则列表（`DOMAIN-SUFFIX,domain` / `DOMAIN,domain` 格式，适用 Surge / Shadowrocket / Quantumult X；Mihomo 引用需设 `behavior: classical` 与 `format: text`）",
                       "mrs": list_name,
                       "artifacts": [list_name],
                       "status": "ok",
@@ -3355,10 +3413,12 @@ jobs:
               slot_note = ""
               if schedule_ctx.get("next_slot_local") and schedule_ctx["next_slot_local"] != next_trigger:
                   slot_note = f"（对应 {schedule_ctx['next_slot_local']} 槽位）"
+              plan_label = schedule_ctx.get("schedule_label") or (
+                  f"每 `{schedule_ctx.get('interval_display', '24')}` 小时，起始 `{schedule_ctx.get('start_time', DEFAULT_START_TIME)}` {schedule_ctx.get('timezone_label', 'UTC+8')}"
+              )
               return (
-                  f"每 `{schedule_ctx['interval_display']}` 小时检查一次"
-                  f"（起始 `{schedule_ctx['start_time']}` {schedule_ctx['timezone_label']}，"
-                  f"内置兜底心跳预计 `{next_trigger}`{slot_note}；如已配置外部调度将在目标时段提前准点触发）"
+                  f"{plan_label}"
+                  f"（内置心跳预计 `{next_trigger}`{slot_note}；如已配置外部调度可提前准点触发）"
               )
 
 
@@ -3369,12 +3429,13 @@ jobs:
           ) -> dict:
               """Calculate next retry timestamp with jitter-proof exponential backoff & max-retry cap."""
               hb_minute = int(schedule_ctx.get("heartbeat_minute", parse_heartbeat_minute(fallback_on_error=True)))
+              hb_hours = schedule_ctx.get("heartbeat_hours_utc") or parse_heartbeat_hours_utc(fallback_on_error=True)
               max_retries = int(schedule_ctx.get("max_retries", 3))
-              backoff_hours = schedule_ctx.get("backoff_hours") or [1, 2, 4]
+              backoff_hours = schedule_ctx.get("backoff_hours") or [4, 4, 8]
               slot_is_due = bool(schedule_ctx.get("slot_is_due", True))
               prev_attempts = int(schedule_ctx.get("prev_retry_attempts") or 0)
               next_trigger_dt = parse_iso_dt(schedule_ctx.get("next_trigger_utc")) or align_to_heartbeat_utc(
-                  now_utc + datetime.timedelta(hours=1), hb_minute
+                  now_utc + datetime.timedelta(hours=1), hb_minute, heartbeat_hours_utc=hb_hours
               )
 
               if not slot_is_due:
@@ -3411,7 +3472,7 @@ jobs:
                       "retry_note": note,
                   }
 
-              next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, hb_minute)
+              next_retry_utc, delay_h = compute_backoff_retry_utc(now_utc, new_attempts, backoff_hours, hb_minute, hb_hours)
               if next_retry_utc >= next_trigger_dt:
                   nr_iso, nr_local, nr_dual = format_dt_pair(next_trigger_dt, tz_offset)
                   return {
@@ -3499,7 +3560,11 @@ jobs:
                   if bundle_meta:
                       ex_cnt = bundle_meta.get("excluded_count", 0)
                       col_cnt = bundle_meta.get("collapsed_count", 0)
-                      note_parts = []
+                      try:
+                          d_mode = bundle_meta.get("dedup_mode") or get_source_dedup_mode(src)
+                      except ValueError:
+                          d_mode = "invalid"
+                      note_parts = [f"去重模式 `{d_mode}`"]
                       if col_cnt:
                           note_parts.append(f"父子域收敛 `{col_cnt}` 条")
                       if bundle_meta.get("lkg_retained"):
@@ -3805,6 +3870,10 @@ jobs:
                   "schema_version": 5,
                   "workflow_version": WORKFLOW_VERSION,
                   "schedule": {
+                      "freq": schedule_ctx.get("schedule_freq", "daily"),
+                      "weekdays": schedule_ctx.get("schedule_weekdays", []),
+                      "monthdays": schedule_ctx.get("schedule_monthdays", []),
+                      "schedule_label": schedule_ctx.get("schedule_label", ""),
                       "interval_hours": schedule_ctx["interval_hours"],
                       "start_time": schedule_ctx["start_time"],
                       "timezone_offset": schedule_ctx["timezone_offset"],
@@ -3856,6 +3925,7 @@ jobs:
                   f"- **最近检查时间：** {now_dual}",
                   f"- **触发方式：** {schedule_ctx['event_label']}（{schedule_ctx['reason']}）",
                   f"- **自动检查计划：** {schedule_desc}",
+                  f"- **去重策略：** 域名模式 `{parse_domain_dedup_mode()}` · IP 网段聚合 `{'开启' if parse_bool_env('IP_CIDR_COLLAPSE', True) else '关闭'}`",
                   f"- **重试退避策略：** 每周期最多自动重试 `{schedule_ctx['max_retries']}` 次（退避间隔 `{','.join(str(x) for x in schedule_ctx['backoff_hours'])}` 小时）",
                   f"- **总规则文件数：** {total_artifacts}（其中 `.mrs` 二进制 {total_mrs} 个，另含自定义网页规则集的 `.YAML` / `.LIST`）",
                   "",
@@ -4346,8 +4416,11 @@ jobs:
                       if (sid_dir / "checksums.sha256").exists():
                           purge_paths.append(f"{sid}/checksums.sha256")
               if purge_paths:
-                  purge_paths.extend(["checksums.sha256", "README.md"])
-                  purge_jsdelivr_cache(gh_repo, release_branch, purge_paths)
+                  if parse_bool_env("JSDELIVR_PURGE_ENABLED", True):
+                      purge_paths.extend(["checksums.sha256", "README.md"])
+                      purge_jsdelivr_cache(gh_repo, release_branch, purge_paths)
+                  else:
+                      print("jsDelivr CDN purge disabled (JSDELIVR_PURGE_ENABLED=false).")
 
 
           def cmd_publish() -> None:
@@ -4406,6 +4479,7 @@ jobs:
               published_tags = set(load_json(PUBLISHED_TAGS_FILE, default=[]) or [])
 
               hb_minute = parse_heartbeat_minute(fallback_on_error=True)
+              hb_hours_utc = parse_heartbeat_hours_utc(fallback_on_error=True)
               try:
                   tz_offset = float(schedule_ctx["timezone_offset"]) if "timezone_offset" in schedule_ctx else parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
               except ValueError:
@@ -4436,15 +4510,22 @@ jobs:
                   except ValueError:
                       max_r = 3
                   try:
-                      bo = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "1,2,4"))
+                      bo = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "4,4,8"))
                   except ValueError:
-                      bo = [1, 2, 4]
+                      bo = [4, 4, 8]
                   try:
+                      fb_freq = parse_schedule_freq()
+                      fb_wd = parse_schedule_weekdays() if fb_freq == "weekly" else []
+                      fb_md = parse_schedule_monthdays() if fb_freq == "monthly" else []
                       iv_h = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
                       sh, sm = parse_start_time(os.environ.get("START_TIME", DEFAULT_START_TIME))
-                      c_slot, n_slot = compute_slots(now_utc, iv_h, sh, sm, tz_offset)
+                      c_slot, n_slot = compute_slots(
+                          now_utc, iv_h, sh, sm, tz_offset, freq=fb_freq, weekdays=fb_wd, monthdays=fb_md
+                      )
                       c_slot_iso = c_slot.isoformat()
-                      n_trig_iso = align_to_heartbeat_utc(n_slot, hb_minute, allow_early_grace=True).strftime("%Y-%m-%dT%H:%M:%SZ")
+                      n_trig_iso = align_to_heartbeat_utc(
+                          n_slot, hb_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours_utc
+                      ).strftime("%Y-%m-%dT%H:%M:%SZ")
                       prev_sched_blk = as_dict(prev_state.get("schedule"))
                       prev_slot_dt_fb = parse_iso_dt(prev_sched_blk.get("last_checked_slot") if isinstance(prev_sched_blk.get("last_checked_slot"), str) else None)
                       slot_due_fb = (prev_slot_dt_fb is None) or (c_slot > prev_slot_dt_fb)
@@ -4454,7 +4535,9 @@ jobs:
                       can_persist_retry_slot = False
                       slot_due_fb = True
                       c_slot_iso = None
-                      n_trig_iso = align_to_heartbeat_utc(now_utc + datetime.timedelta(hours=24), hb_minute).strftime("%Y-%m-%dT%H:%M:%SZ")
+                      n_trig_iso = align_to_heartbeat_utc(
+                          now_utc + datetime.timedelta(hours=24), hb_minute, heartbeat_hours_utc=hb_hours_utc
+                      ).strftime("%Y-%m-%dT%H:%M:%SZ")
                       prev_attempts_val = 0
                   schedule_ctx = {
                       "slot_is_due": slot_due_fb,
@@ -4462,6 +4545,7 @@ jobs:
                       "max_retries": max_r,
                       "backoff_hours": bo,
                       "heartbeat_minute": hb_minute,
+                      "heartbeat_hours_utc": hb_hours_utc,
                       "current_slot_iso": c_slot_iso,
                       "next_trigger_utc": n_trig_iso,
                   }
@@ -4751,6 +4835,7 @@ jobs:
           GATE_TZ_LABEL: ${{ steps.gate.outputs.timezone_label }}
           GATE_START_TIME: ${{ steps.gate.outputs.start_time_norm }}
           GATE_INTERVAL: ${{ steps.gate.outputs.interval_display }}
+          GATE_SCHEDULE_LABEL: ${{ steps.gate.outputs.schedule_label }}
           NEXT_SLOT: ${{ steps.gate.outputs.next_slot_local }}
           GLOBAL_NEXT_RETRY: ${{ steps.failure_report.outputs.next_retry_local }}
           GLOBAL_FAILED_STAGE: ${{ steps.failure_report.outputs.failed_stage }}
@@ -4782,11 +4867,17 @@ jobs:
             REASON_TEXT="前置初始化步骤失败（Step 3 未执行，请查看 Step 1/2 日志）"
           fi
           {
-            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v32}"
-            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v32}"
+            printf '## MRS 定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v35}"
+            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v35}"
             printf -- '- **任务状态：** `%s`\n' "${JOB_STATUS:-unknown}"
-            printf -- '- **检查间隔 / 起始时间：** 每 `%s` 小时，起始 `%s` (%s)\n' \
-              "${GATE_INTERVAL:-$CHECK_INTERVAL_HOURS}" "${GATE_START_TIME:-$START_TIME}" "$TZ_DISPLAY"
+            if [ -n "${GATE_SCHEDULE_LABEL:-}" ]; then
+              printf -- '- **定时编译计划：** %s\n' "$GATE_SCHEDULE_LABEL"
+            else
+              printf -- '- **定时编译计划：** `%s` · 起始 `%s` (%s)\n' \
+                "${SCHEDULE_FREQ:-daily}" "${GATE_START_TIME:-$START_TIME}" "$TZ_DISPLAY"
+            fi
+            printf -- '- **去重策略：** 域名模式 `%s` · IP 网段聚合 `%s`\n' \
+              "${DOMAIN_DEDUP_MODE:-smart}" "${IP_CIDR_COLLAPSE:-true}"
             printf -- '- **重试退避策略：** 每周期最多 `%s` 次（退避 `%s` 小时）\n' \
               "$MAX_RETRIES_PER_SLOT" "$RETRY_BACKOFF_HOURS"
             printf -- '- **调度判定：** %s\n' "$REASON_TEXT"
