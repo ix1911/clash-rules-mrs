@@ -1,0 +1,1586 @@
+{
+  "schema_version": 5,
+  "workflow_version": "v40",
+  "schedule": {
+    "freq": "daily",
+    "weekdays": [],
+    "monthdays": [],
+    "schedule_label": "每天 07:00 (UTC+8)",
+    "interval_hours": 24.0,
+    "start_time": "07:00",
+    "timezone_offset": 8.0,
+    "last_checked_slot": "2026-12-19T07:00:00+08:00",
+    "last_checked_at_utc": "2026-12-19T05:01:55Z",
+    "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+    "next_slot_local": "2026-12-20 07:00 (UTC+8)",
+    "next_trigger_local": "2026-12-20 07:23 (UTC+8)",
+    "retry": null
+  },
+  "sources": {
+    "clash-rules": {
+      "id": "clash-rules",
+      "tag": "clash-rules",
+      "title": "Loyalsoldier/clash-rules (MRS / YAML / LIST)",
+      "is_latest": true,
+      "upstream_repo": "Loyalsoldier/clash-rules",
+      "upstream_branch": "release",
+      "upstream_commit_sha": "987600f0d695e8f1ae6bf017f67280a20e778c63",
+      "upstream_commit_short": "987600f",
+      "upstream_commit_date_utc": "2026-12-18T22:34:37Z",
+      "upstream_commit_date_local": "2026-12-19 06:34 (UTC+8)",
+      "source_blobs": {
+        "direct": "1475e10705772cba9666ebdb7254d91021174fb0",
+        "proxy": "e3d377f391cec60760e42129713ef55f546ca995",
+        "reject": "6b4a9a1175c823dbe991565fec6558575bec0176",
+        "private": "d13025f14543782e8d03b494a4badce9bcda86b0",
+        "apple": "ef7ea91198714628fef42c298693c2a53d826599",
+        "icloud": "dd5d82d0e57c3db2acc74059cc7d8b3e3de3edec",
+        "google": "9766421c32efb5ff9442d9998c8b0dc561ab7b04",
+        "gfw": "97d21199350512509eabd8a9a2a6a4797ec8d787",
+        "greatfire": "9f34e4dd923cc269e42cfcb4f55be6c0890b4d5c",
+        "tld-not-cn": "1627272fcfd7c28cfaae5f545604391d113ac7a5",
+        "telegramcidr": "b3d48b7dc56c78089d701a44a86d5ab058a13403",
+        "lancidr": "3ffadf1cf70f7ab7fe314624b0cef2a35add353d",
+        "cncidr": "542ed6681c1611a90254ccf86eb2bb2db362a86b"
+      },
+      "bundle_meta": null,
+      "config_fingerprint": "995a936adc63aebef4e308f55f6dbdbb1c19a0fc957b86bba306939b9d86d75c",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-19T04:18:18Z",
+      "version_updated_at_local": "2026-12-19 12:18 (UTC+8)",
+      "version_updated_at_dual": "2026-12-19 12:18 (UTC+8) / 2026-12-19 04:18 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "0ae52311f528d0a188439ffd6989328a952a0a0e560f701f0b151505a2457873  apple.list\na84ec588d55d8ca0d3586d604ba33ade82ef7f9951ec12a213d6ff05698d56e4  apple.mrs\na47d516880dcf65f51d3b40e6a71c33253e0774bdc4a7ec0a0d0a09a4dd522a2  apple.yaml\n2dbe48eb7c013bc588404f75cfe34c071af429742b3527325b407b5f01306772  cncidr.list\naa4ca144d92cb78fe57d5dec51a18968e09513cbd56e525cb994808ab272eab7  cncidr.mrs\nf13cb031d35ecdc00ee5306e1631ed60b213053cc28646e4f229362c99e075a7  cncidr.yaml\na3f97dbd902d46ec51a92b60d1625255eb78e644f49d3aa9e77a1624fb9f9a50  direct.list\n5eb37648deb2f6eace932a8c8350159fd97fba6fe1a5de7c70dfa36041dae7d9  direct.mrs\n9557bfec078ea575c324ca11e0e67de913aab017f0ad9d9d25520ff79640c0e9  direct.yaml\n8dea75a6c98951cc3884143df7436b92556d00715ed79cd77464b8efac339439  gfw.list\n0400161920fa517c4a4a05f87d24cf24645b39ae172157e38d31981804543b7c  gfw.mrs\n33f81d050a1d76f61ccdd36b59d1444e9d47250560f9ec6993af4b024816e170  gfw.yaml\n71d385f264edcec55e865debb8bb66a007379975defa5d4f4ff7ec2b0e6940f8  google.list\ncce4428701a6f094f90ce4cc29aac6572c6e34e80ae06c48d246723f842c508f  google.mrs\n21a04f287800943b3fdfdef1f843173086171d9a0b5c9c33c3f73e1ec77d4c9e  google.yaml\n8b07da3e540d739ad9ee9a438803cdfbbb2440704344fff910458c6fe2e73c8d  greatfire.list\n577f2ea77e8a20e20b7edbd983342698823aeb17588ef1a24e4687f0d2029e1c  greatfire.mrs\n8c508399c2ebdc3c2259cf52ac85302e555213701b6909d3fcb934fec2d4ba9a  greatfire.yaml\na249f9712c5f9de1d05fdf99d8d5111e09758bb54055aed870b69c50aa5143c3  icloud.list\n9e8969cf0dcc46d22120872378c5b91e972e950f10d96247db7d2a072b3bb0d6  icloud.mrs\n6e24a2e384bf6f3d4b075d5e91095b3e1a4c6e526c64fb8b8a73c4a31e89b856  icloud.yaml\n74c1d631db1b85b3f4708fbed5f2646596feac47c71a316638918c2cdcd321ed  lancidr.list\n65027bee3076ec49024935c0eb9e4b85a447687db384d4b8d2763b6c2566ec1f  lancidr.mrs\na5e833af11e66049c1b1e06dbb47aa3e02df2cea7fcdebf46b59fefb6087525a  lancidr.yaml\n0a12195dca956080fae8d577186a5760887fda60fdc3f6a08238cd68a32c8045  private.list\ndf452ab1bfb572f366f00001fa4525f16f137dc670aed2c60af0100dc397d3ec  private.mrs\nf20b46983ebd1e1db63a4ee8296cfda07dcfb1cedb63517396c385c960fff7ac  private.yaml\n6e8fcf12938e80876aa8b5f65df406a6c933902f232ca00e9f41116b2fab075c  proxy.list\n02f78ab6bf39e251b083002d9085fe4c7e54b60db07c96518b11bd0cf7391bc6  proxy.mrs\nacf96785ded4d439f1cd3df36a82e698a9d8c74cf091a30d01043895edd093a7  proxy.yaml\ne07d11855cf7ed49a96b22b79daedaa4fb331ef71088df6728c876fe56a6e70c  reject.list\n58e0ba6d36ade0bd18da5b497beddeae5e859cd9e0cade98bec50c0a85f8b941  reject.mrs\nde942a728d409f7f0db0254ead18e67d4b3cad1a2eb64491159505599cf26a82  reject.yaml\n0d7d5252552d4dfd75c5b76bab4bfdb3313c1946611e22039d06008c7ef3c678  telegramcidr.list\nd121af95b9aeca3d8c29b2112d5e6685b2a6716383df8ae31b5fbb3408c527b3  telegramcidr.mrs\n328fca88c675763111c7f7585ec504e5c21ab9afb7a8ce6df33b7ac01b8a3ee0  telegramcidr.yaml\nefa963bb779e3160ffd8b18788da46be5b5acda31d778ba5559b6d5a4cc0a371  tld-not-cn.list\nb5a309817520f4f2b420793869195724ae650689095eab036ad581666f27b730  tld-not-cn.mrs\n7179c9403d24d2cd597e8046f90b9a21e0c7bd3d49e36465f12fb4c903fbf341  tld-not-cn.yaml\n",
+      "rules": [
+        {
+          "out": "direct",
+          "src_name": "direct.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "直连域名列表",
+          "mrs": "direct.mrs",
+          "artifacts": [
+            "direct.mrs",
+            "direct.yaml",
+            "direct.list"
+          ],
+          "artifact_sizes": {
+            "direct.mrs": "505.6 KB",
+            "direct.yaml": "2.1 MB",
+            "direct.list": "2.7 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 505.6 KB / YAML 2.1 MB / LIST 2.7 MB",
+          "count": 108294,
+          "skipped": 0
+        },
+        {
+          "out": "proxy",
+          "src_name": "proxy.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "代理域名列表",
+          "mrs": "proxy.mrs",
+          "artifacts": [
+            "proxy.mrs",
+            "proxy.yaml",
+            "proxy.list"
+          ],
+          "artifact_sizes": {
+            "proxy.mrs": "190.6 KB",
+            "proxy.yaml": "591.0 KB",
+            "proxy.list": "747.1 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 190.6 KB / YAML 591.0 KB / LIST 747.1 KB",
+          "count": 26858,
+          "skipped": 0
+        },
+        {
+          "out": "reject",
+          "src_name": "reject.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/reject.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "广告域名列表",
+          "mrs": "reject.mrs",
+          "artifacts": [
+            "reject.mrs",
+            "reject.yaml",
+            "reject.list"
+          ],
+          "artifact_sizes": {
+            "reject.mrs": "2.0 MB",
+            "reject.yaml": "6.0 MB",
+            "reject.list": "7.2 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.0 MB / YAML 6.0 MB / LIST 7.2 MB",
+          "count": 216499,
+          "skipped": 0
+        },
+        {
+          "out": "private",
+          "src_name": "private.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/private.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "私有网络专用域名列表",
+          "mrs": "private.mrs",
+          "artifacts": [
+            "private.mrs",
+            "private.yaml",
+            "private.list"
+          ],
+          "artifact_sizes": {
+            "private.mrs": "781 B",
+            "private.yaml": "3.5 KB",
+            "private.list": "4.2 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 781 B / YAML 3.5 KB / LIST 4.2 KB",
+          "count": 132,
+          "skipped": 0
+        },
+        {
+          "out": "apple",
+          "src_name": "apple.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/apple.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "Apple 在中国大陆可直连的域名列表",
+          "mrs": "apple.mrs",
+          "artifacts": [
+            "apple.mrs",
+            "apple.yaml",
+            "apple.list"
+          ],
+          "artifact_sizes": {
+            "apple.mrs": "1.6 KB",
+            "apple.yaml": "5.3 KB",
+            "apple.list": "6.3 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.6 KB / YAML 5.3 KB / LIST 6.3 KB",
+          "count": 165,
+          "skipped": 0
+        },
+        {
+          "out": "icloud",
+          "src_name": "icloud.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/icloud.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "iCloud 域名列表",
+          "mrs": "icloud.mrs",
+          "artifacts": [
+            "icloud.mrs",
+            "icloud.yaml",
+            "icloud.list"
+          ],
+          "artifact_sizes": {
+            "icloud.mrs": "575 B",
+            "icloud.yaml": "1.1 KB",
+            "icloud.list": "1.4 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 575 B / YAML 1.1 KB / LIST 1.4 KB",
+          "count": 53,
+          "skipped": 0
+        },
+        {
+          "out": "google",
+          "src_name": "google.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/google.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "[慎用] Google 在中国大陆可直连的域名列表",
+          "mrs": "google.mrs",
+          "artifacts": [
+            "google.mrs",
+            "google.yaml",
+            "google.list"
+          ],
+          "artifact_sizes": {
+            "google.mrs": "1.4 KB",
+            "google.yaml": "3.3 KB",
+            "google.list": "3.9 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.4 KB / YAML 3.3 KB / LIST 3.9 KB",
+          "count": 112,
+          "skipped": 0
+        },
+        {
+          "out": "gfw",
+          "src_name": "gfw.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/gfw.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "GFWList 域名列表",
+          "mrs": "gfw.mrs",
+          "artifacts": [
+            "gfw.mrs",
+            "gfw.yaml",
+            "gfw.list"
+          ],
+          "artifact_sizes": {
+            "gfw.mrs": "34.4 KB",
+            "gfw.yaml": "94.1 KB",
+            "gfw.list": "120.4 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 34.4 KB / YAML 94.1 KB / LIST 120.4 KB",
+          "count": 4493,
+          "skipped": 0
+        },
+        {
+          "out": "greatfire",
+          "src_name": "greatfire.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/greatfire.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "GreatFire 域名列表",
+          "mrs": "greatfire.mrs",
+          "artifacts": [
+            "greatfire.mrs",
+            "greatfire.yaml",
+            "greatfire.list"
+          ],
+          "artifact_sizes": {
+            "greatfire.mrs": "223 B",
+            "greatfire.yaml": "307 B",
+            "greatfire.list": "370 B"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 223 B / YAML 307 B / LIST 370 B",
+          "count": 12,
+          "skipped": 0
+        },
+        {
+          "out": "tld-not-cn",
+          "src_name": "tld-not-cn.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/tld-not-cn.txt",
+          "behavior": "domain",
+          "mode": "clash_yaml",
+          "desc": "非中国大陆使用的顶级域名列表",
+          "mrs": "tld-not-cn.mrs",
+          "artifacts": [
+            "tld-not-cn.mrs",
+            "tld-not-cn.yaml",
+            "tld-not-cn.list"
+          ],
+          "artifact_sizes": {
+            "tld-not-cn.mrs": "4.3 KB",
+            "tld-not-cn.yaml": "11.4 KB",
+            "tld-not-cn.list": "16.1 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 4.3 KB / YAML 11.4 KB / LIST 16.1 KB",
+          "count": 817,
+          "skipped": 0
+        },
+        {
+          "out": "telegramcidr",
+          "src_name": "telegramcidr.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/telegramcidr.txt",
+          "behavior": "ipcidr",
+          "mode": "clash_yaml",
+          "desc": "Telegram 使用的 IP 地址列表",
+          "mrs": "telegramcidr.mrs",
+          "artifacts": [
+            "telegramcidr.mrs",
+            "telegramcidr.yaml",
+            "telegramcidr.list"
+          ],
+          "artifact_sizes": {
+            "telegramcidr.mrs": "145 B",
+            "telegramcidr.yaml": "274 B",
+            "telegramcidr.list": "293 B"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 145 B / YAML 274 B / LIST 293 B",
+          "count": 12,
+          "skipped": 0
+        },
+        {
+          "out": "lancidr",
+          "src_name": "lancidr.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/lancidr.txt",
+          "behavior": "ipcidr",
+          "mode": "clash_yaml",
+          "desc": "局域网 IP 及保留 IP 地址列表",
+          "mrs": "lancidr.mrs",
+          "artifacts": [
+            "lancidr.mrs",
+            "lancidr.yaml",
+            "lancidr.list"
+          ],
+          "artifact_sizes": {
+            "lancidr.mrs": "236 B",
+            "lancidr.yaml": "532 B",
+            "lancidr.list": "591 B"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 236 B / YAML 532 B / LIST 591 B",
+          "count": 28,
+          "skipped": 0
+        },
+        {
+          "out": "cncidr",
+          "src_name": "cncidr.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/cncidr.txt",
+          "behavior": "ipcidr",
+          "mode": "clash_yaml",
+          "desc": "中国大陆 IP 地址列表",
+          "mrs": "cncidr.mrs",
+          "artifacts": [
+            "cncidr.mrs",
+            "cncidr.yaml",
+            "cncidr.list"
+          ],
+          "artifact_sizes": {
+            "cncidr.mrs": "24.1 KB",
+            "cncidr.yaml": "117.0 KB",
+            "cncidr.list": "128.8 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 24.1 KB / YAML 117.0 KB / LIST 128.8 KB",
+          "count": 5427,
+          "skipped": 0
+        }
+      ]
+    },
+    "v2ray-rules-dat": {
+      "id": "v2ray-rules-dat",
+      "tag": "v2ray-rules-dat",
+      "title": "Loyalsoldier/v2ray-rules-dat (MRS / YAML / LIST)",
+      "is_latest": false,
+      "upstream_repo": "Loyalsoldier/v2ray-rules-dat",
+      "upstream_branch": "release",
+      "upstream_commit_sha": "f86d77dc560ca62b83338f45e1f6d8b10f0a699f",
+      "upstream_commit_short": "f86d77d",
+      "upstream_commit_date_utc": "2026-12-18T22:04:29Z",
+      "upstream_commit_date_local": "2026-12-19 06:04 (UTC+8)",
+      "source_blobs": {
+        "direct-list": "8af72dcc3dd69fbd95be1e7f96ccaa7320b21b07",
+        "proxy-list": "44e37282386a3d85afb8ebced797e33e8a92c438",
+        "reject-list": "138e68ace809633a147ec45871247daec4183408",
+        "china-list": "24fe5e869da9565aaee450d4ea279ae5e82715a6",
+        "apple-cn": "a4fb8284bb499ef76172b22c7c5da9ae5365f407",
+        "google-cn": "e8c68c58b57a9cedf8b9a4fb3778cf0385a5e049",
+        "gfw": "21b5a4ec10fd0577e3cd3de521b9ecf3766fbbdf",
+        "win-spy": "3caeb6487c5662da884670f4cc211ae11a42e92a",
+        "win-update": "69587c76fa13724beff5d65cb8e8694f773f352e",
+        "win-extra": "4ecdea9bad7a61e89db3b229f4928c55894ec02f"
+      },
+      "bundle_meta": null,
+      "config_fingerprint": "404401ecf2ce1786281fd2dd3ded2443fc61ac1f88d0f3e59f779da356fc8f8c",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-19T04:18:18Z",
+      "version_updated_at_local": "2026-12-19 12:18 (UTC+8)",
+      "version_updated_at_dual": "2026-12-19 12:18 (UTC+8) / 2026-12-19 04:18 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "634f7e38fa86732a49e20f51010adf0aa968a81ec6d2df3ebd9b3c974ea9552e  apple-cn.list\nec2428b5d5b56b235631305d605b4007bf7532d67fe264391587826b89f0de19  apple-cn.mrs\nb9340846cb9a917e567ad6655750b65099119d411828162271708393006a271b  apple-cn.yaml\n65a01dd17475cc4314d8f6666db06332b08d9f433cf9135e78ff29c12703f2a9  china-list.list\n8ae77b156ea2ff5232f6c3eb3a2b9a95b01480358bff98208eb99412084cf242  china-list.mrs\nb06bf1056e9978c7433575af9a42acdc766ba1e083431cbe0bd815c3b7d66420  china-list.yaml\n5f05b8c4281b20b8681b12f9d74e471d0c014d1db0e730d4ed3d7ff99b838228  direct-list.list\n5eb37648deb2f6eace932a8c8350159fd97fba6fe1a5de7c70dfa36041dae7d9  direct-list.mrs\n37711c6d862a1b32da3511f7d4a1239fa1a852044f9350d14fac07638c7eca58  direct-list.yaml\n8dea75a6c98951cc3884143df7436b92556d00715ed79cd77464b8efac339439  gfw.list\n0400161920fa517c4a4a05f87d24cf24645b39ae172157e38d31981804543b7c  gfw.mrs\n33f81d050a1d76f61ccdd36b59d1444e9d47250560f9ec6993af4b024816e170  gfw.yaml\n7be388ad6ee00534283e34757f1dfc687b92cbfc552c89206214067d5896635b  google-cn.list\n6b06ec3f32f625d4e78007eace9c1e9ccece2d499dd75e101bec53c252f20df0  google-cn.mrs\n6de87fbbd1c6420133f476f116e56754c62f0b51582fa0ca76d36e19a378fe3a  google-cn.yaml\n417f3f59cb5d0d047da8dca614b7f226a75f8cc623e7b4b98d07155ca18d2d71  proxy-list.list\n02f78ab6bf39e251b083002d9085fe4c7e54b60db07c96518b11bd0cf7391bc6  proxy-list.mrs\n18c88816d9bbc79708136683fa41e46c1c4ced1875991df19e32585ebfd7e84f  proxy-list.yaml\n91955734222f3338197f0d1a00478e1902c1dce0c379b4981ff5d8a2c59772ec  reject-list.list\n58e0ba6d36ade0bd18da5b497beddeae5e859cd9e0cade98bec50c0a85f8b941  reject-list.mrs\n1be2ed559436b75b3681bb672fceb408d859280cac37e419a0f7e45ab955af8f  reject-list.yaml\n40f6f731f6c6b85183fac447c08e4694ef0a63c15ee31671d16698726d2562aa  win-extra.list\ndce19770253cd566baced712ca896d60b7535168e4cb1727185de8c676c53b89  win-extra.mrs\nec1e21c23df14573477579524884a4f9363c41218d4309219d4fccfdfde444d1  win-extra.yaml\n23ed3d999da0649803e4ad11621a08325bf2bd0c1343c217c0dcfadb2e70cd87  win-spy.list\n68981504bc75d9b5f77da9de22f7854fa9ef880bb68dbd322925f5497d805d95  win-spy.mrs\nc6d98c227690633e1f6611eb1b10f55917065702cdd0903156550d9b32645838  win-spy.yaml\n2ca0cdc31797f185143ed473bcd6dbbf013e28c540dfcf1fd104b46625535cc7  win-update.list\n95ed8e7bf584829d8f360fb0e1ed57b01018f6f532dff5b7c8956029e624b268  win-update.mrs\n2e44389e3315189d0f5f72307d93b6e69aa5e6a7defd97e14cf7ca5f2adb2220  win-update.yaml\n",
+      "rules": [
+        {
+          "out": "direct-list",
+          "src_name": "direct-list.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/direct-list.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "直连域名列表",
+          "mrs": "direct-list.mrs",
+          "artifacts": [
+            "direct-list.mrs",
+            "direct-list.yaml",
+            "direct-list.list"
+          ],
+          "artifact_sizes": {
+            "direct-list.mrs": "505.6 KB",
+            "direct-list.yaml": "2.1 MB",
+            "direct-list.list": "2.7 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 505.6 KB / YAML 2.1 MB / LIST 2.7 MB",
+          "count": 108294,
+          "skipped": 3
+        },
+        {
+          "out": "proxy-list",
+          "src_name": "proxy-list.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/proxy-list.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "代理域名列表",
+          "mrs": "proxy-list.mrs",
+          "artifacts": [
+            "proxy-list.mrs",
+            "proxy-list.yaml",
+            "proxy-list.list"
+          ],
+          "artifact_sizes": {
+            "proxy-list.mrs": "190.6 KB",
+            "proxy-list.yaml": "591.0 KB",
+            "proxy-list.list": "747.1 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 190.6 KB / YAML 591.0 KB / LIST 747.1 KB",
+          "count": 26858,
+          "skipped": 151
+        },
+        {
+          "out": "reject-list",
+          "src_name": "reject-list.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/reject-list.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "广告域名列表",
+          "mrs": "reject-list.mrs",
+          "artifacts": [
+            "reject-list.mrs",
+            "reject-list.yaml",
+            "reject-list.list"
+          ],
+          "artifact_sizes": {
+            "reject-list.mrs": "2.0 MB",
+            "reject-list.yaml": "6.0 MB",
+            "reject-list.list": "7.2 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.0 MB / YAML 6.0 MB / LIST 7.2 MB",
+          "count": 216499,
+          "skipped": 0
+        },
+        {
+          "out": "china-list",
+          "src_name": "china-list.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/china-list.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "@felixonmars/dnsmasq-china-list 中国大陆可直连域名列表",
+          "mrs": "china-list.mrs",
+          "artifacts": [
+            "china-list.mrs",
+            "china-list.yaml",
+            "china-list.list"
+          ],
+          "artifact_sizes": {
+            "china-list.mrs": "504.6 KB",
+            "china-list.yaml": "2.1 MB",
+            "china-list.list": "2.7 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 504.6 KB / YAML 2.1 MB / LIST 2.7 MB",
+          "count": 107811,
+          "skipped": 0
+        },
+        {
+          "out": "apple-cn",
+          "src_name": "apple-cn.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/apple-cn.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "Apple 在中国大陆可直连的域名列表",
+          "mrs": "apple-cn.mrs",
+          "artifacts": [
+            "apple-cn.mrs",
+            "apple-cn.yaml",
+            "apple-cn.list"
+          ],
+          "artifact_sizes": {
+            "apple-cn.mrs": "1.3 KB",
+            "apple-cn.yaml": "5.0 KB",
+            "apple-cn.list": "5.1 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.3 KB / YAML 5.0 KB / LIST 5.1 KB",
+          "count": 165,
+          "skipped": 0
+        },
+        {
+          "out": "google-cn",
+          "src_name": "google-cn.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/google-cn.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "Google 在中国大陆可直连的域名列表",
+          "mrs": "google-cn.mrs",
+          "artifacts": [
+            "google-cn.mrs",
+            "google-cn.yaml",
+            "google-cn.list"
+          ],
+          "artifact_sizes": {
+            "google-cn.mrs": "1.2 KB",
+            "google-cn.yaml": "3.1 KB",
+            "google-cn.list": "3.2 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.2 KB / YAML 3.1 KB / LIST 3.2 KB",
+          "count": 112,
+          "skipped": 0
+        },
+        {
+          "out": "gfw",
+          "src_name": "gfw.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/gfw.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "GFWList 域名列表",
+          "mrs": "gfw.mrs",
+          "artifacts": [
+            "gfw.mrs",
+            "gfw.yaml",
+            "gfw.list"
+          ],
+          "artifact_sizes": {
+            "gfw.mrs": "34.4 KB",
+            "gfw.yaml": "94.1 KB",
+            "gfw.list": "120.4 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 34.4 KB / YAML 94.1 KB / LIST 120.4 KB",
+          "count": 4493,
+          "skipped": 0
+        },
+        {
+          "out": "win-spy",
+          "src_name": "win-spy.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-spy.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "Windows 操作系统使用的隐私跟踪域名列表",
+          "mrs": "win-spy.mrs",
+          "artifacts": [
+            "win-spy.mrs",
+            "win-spy.yaml",
+            "win-spy.list"
+          ],
+          "artifact_sizes": {
+            "win-spy.mrs": "2.7 KB",
+            "win-spy.yaml": "11.9 KB",
+            "win-spy.list": "13.9 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.7 KB / YAML 11.9 KB / LIST 13.9 KB",
+          "count": 347,
+          "skipped": 0
+        },
+        {
+          "out": "win-update",
+          "src_name": "win-update.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-update.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "Windows 操作系统使用的系统升级域名列表",
+          "mrs": "win-update.mrs",
+          "artifacts": [
+            "win-update.mrs",
+            "win-update.yaml",
+            "win-update.list"
+          ],
+          "artifact_sizes": {
+            "win-update.mrs": "2.2 KB",
+            "win-update.yaml": "20.7 KB",
+            "win-update.list": "23.8 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.2 KB / YAML 20.7 KB / LIST 23.8 KB",
+          "count": 538,
+          "skipped": 0
+        },
+        {
+          "out": "win-extra",
+          "src_name": "win-extra.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-extra.txt",
+          "behavior": "domain",
+          "mode": "v2ray_domain",
+          "desc": "Windows 操作系统使用的附加隐私跟踪域名列表",
+          "mrs": "win-extra.mrs",
+          "artifacts": [
+            "win-extra.mrs",
+            "win-extra.yaml",
+            "win-extra.list"
+          ],
+          "artifact_sizes": {
+            "win-extra.mrs": "3.6 KB",
+            "win-extra.yaml": "14.9 KB",
+            "win-extra.list": "17.2 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 3.6 KB / YAML 14.9 KB / LIST 17.2 KB",
+          "count": 399,
+          "skipped": 0
+        }
+      ]
+    },
+    "cn-blocked-domain": {
+      "id": "cn-blocked-domain",
+      "tag": "cn-blocked-domain",
+      "title": "Loyalsoldier/cn-blocked-domain (MRS / YAML / LIST)",
+      "is_latest": false,
+      "upstream_repo": "Loyalsoldier/cn-blocked-domain",
+      "upstream_branch": "release",
+      "upstream_commit_sha": "145489868f4416d0663238edbb15f3b0b3b81d8e",
+      "upstream_commit_short": "1454898",
+      "upstream_commit_date_utc": "2026-12-17T18:10:14Z",
+      "upstream_commit_date_local": "2026-12-18 02:10 (UTC+8)",
+      "source_blobs": {
+        "domains": "a0cd3d04c87ba50207b3dd4eda3c4e59bb3256e8",
+        "ip": "3e5761c96f2dd14f95d5f93091dec2bc68e5142c",
+        "deduplicated-domains": "d6ab2e494f8396824e34c7d13638f3b180ff566b"
+      },
+      "bundle_meta": null,
+      "config_fingerprint": "809558231e536f46b613ff64f91d3b33b3ed7ee2ce6ff1c2e267e85af81d135e",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-19T04:18:18Z",
+      "version_updated_at_local": "2026-12-19 12:18 (UTC+8)",
+      "version_updated_at_dual": "2026-12-19 12:18 (UTC+8) / 2026-12-19 04:18 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "0e10ddfa5606ae8f8a8655fb8dc553c9d8e1cbbf5b45be276ccadad54058ac84  deduplicated-domains.list\nefab17fa0694849d3bcc36cb52e86cb4b0409eca963c3a756601a15bb0cbb5c5  deduplicated-domains.mrs\n2bcf3ef7fa77f0d1dfe4a5f17eec637b59600cf615652e42650a3e8994a8a8ef  deduplicated-domains.yaml\n0211d2d6c8039e07bbd5b5fbf740e186e1e5a1f1533a142869ab286389d868a9  domains.list\n5da072c12477b556ff4fa9e24469614a110e4be0ba2cc5a1430f69d6d305d116  domains.mrs\n0385535015afa96acb0af997ec3b6db6a74a24f7c9ad5a5794adf9ec8ff49011  domains.yaml\n00533a48dcc9f4bb93c7fff5d6caf4be20a440e6d1df94649642a639b9bd1426  ip.list\n5da371b0a1354359d57bb6eb57ca41b874517872b82a2e6b9053d909c223d492  ip.mrs\n2a7a044b5b89b1609ef20f48bfcc33f380209d2ab18c4689a8c9bf9b5ac4dea1  ip.yaml\n",
+      "rules": [
+        {
+          "out": "domains",
+          "src_name": "domains.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/domains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "中国大陆被屏蔽域名列表",
+          "mrs": "domains.mrs",
+          "artifacts": [
+            "domains.mrs",
+            "domains.yaml",
+            "domains.list"
+          ],
+          "artifact_sizes": {
+            "domains.mrs": "264.4 KB",
+            "domains.yaml": "847.2 KB",
+            "domains.list": "1.0 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 264.4 KB / YAML 847.2 KB / LIST 1.0 MB",
+          "count": 37904,
+          "skipped": 0
+        },
+        {
+          "out": "ip",
+          "src_name": "ip.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/ip.txt",
+          "behavior": "ipcidr",
+          "mode": "plain_ip",
+          "desc": "中国大陆被屏蔽 IP 地址列表",
+          "allow_empty": true,
+          "mrs": "ip.mrs",
+          "artifacts": [
+            "ip.mrs",
+            "ip.yaml",
+            "ip.list"
+          ],
+          "artifact_sizes": {
+            "ip.mrs": "5.0 KB",
+            "ip.yaml": "62.9 KB",
+            "ip.list": "68.2 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 5.0 KB / YAML 62.9 KB / LIST 68.2 KB",
+          "count": 2736,
+          "skipped": 0
+        },
+        {
+          "out": "deduplicated-domains",
+          "src_name": "deduplicated-domains.txt",
+          "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/deduplicated-domains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "因父域名已存在而被移除的子域名",
+          "allow_empty": true,
+          "mrs": "deduplicated-domains.mrs",
+          "artifacts": [
+            "deduplicated-domains.mrs",
+            "deduplicated-domains.yaml",
+            "deduplicated-domains.list"
+          ],
+          "artifact_sizes": {
+            "deduplicated-domains.mrs": "148.0 KB",
+            "deduplicated-domains.yaml": "485.6 KB",
+            "deduplicated-domains.list": "590.2 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 148.0 KB / YAML 485.6 KB / LIST 590.2 KB",
+          "count": 17847,
+          "skipped": 0
+        }
+      ]
+    },
+    "hagezi-dns-blocklists": {
+      "id": "hagezi-dns-blocklists",
+      "tag": "hagezi-dns-blocklists",
+      "title": "HaGeZi DNS Blocklists (MRS / YAML / LIST)",
+      "is_latest": false,
+      "upstream_repo": "hagezi/dns-blocklists",
+      "upstream_branch": "main",
+      "upstream_commit_sha": "659e8fd9cf23b80009bc71ef2a008e8ef27aa2f2",
+      "upstream_commit_short": "659e8fd",
+      "upstream_commit_date_utc": "2026-12-18T22:52:11Z",
+      "upstream_commit_date_local": "2026-12-19 06:52 (UTC+8)",
+      "source_blobs": {
+        "light": "58727b38eb0aa65ac79cbb289dc3bb114b0db7e6",
+        "multi": "38448f166258c5ee2d857bb6403c4882a15a99e1",
+        "pro": "36027b55a13fcf4da1b60be86e5adfd51898d495",
+        "pro.mini": "75e2852b08e7d9e00c6aadc8fb455395509c628d",
+        "pro.plus": "a6d6d1d214ca46746cfd1c0efa4ec508c2445088",
+        "pro.plus.mini": "521d0c30d2825db09586e2b2b344cd1a1e6259bf",
+        "ultimate": "4dccce766717bbf518245af5206b05fe4958420a",
+        "ultimate.mini": "717fdc477bcc7c4016878331ce3553853a24424d",
+        "tif": "06958a60a9ec3e5be5a0dc2dd2a01d29e2c32d71",
+        "tif.medium": "33e88d208aa55c87be45191bd95627430d73a4ad",
+        "tif.mini": "70db317054a3ca712ed11889ccbdad5ee0609ef5",
+        "tif-ips": "bdd084ca64de5d2db0daddd05aa027e8b0f520d4"
+      },
+      "bundle_meta": null,
+      "config_fingerprint": "237e818bb906f4047e8f76edd75ec4ac30955da543d1c5d9285877ef87d19d65",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-19T04:18:18Z",
+      "version_updated_at_local": "2026-12-19 12:18 (UTC+8)",
+      "version_updated_at_dual": "2026-12-19 12:18 (UTC+8) / 2026-12-19 04:18 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "9ece78b363aee000c6f4790dacb62ccd1e92535b2f9af7314715c61278bfd54f  light.list\n3469bffde3a99f626ce27a042692ea294725790d4d4a5cd39c262e938a6ac869  light.mrs\n872b545a823e296dc9c637fe91e3c1592aef549bf1cd0b4d97d0c28ac569fc3e  light.yaml\n4640cd86dd70830cfdb453b00baca246b6722d77e3ceeb6acce865b606f3e258  multi.list\nae6cff74c32f51c3dd0aaf9ad424f8b19f76586847f7b104649e2c5bb6a4c2eb  multi.mrs\n9a21ea1afc4df28b774f3c500e877572b1291ffc1de4faaf684626ca4827463f  multi.yaml\nefc7869e0614efa92b9e9a60d8cb6e6eb9570107b2c6593bcf532015a31b4968  pro.list\n5f6f3a89b633fce77cade8165befb50c2bc9e7e82a307a921ee193ef57394f07  pro.mini.list\naf848216e288774df6579533df405a4964dcd192a0b9bfb6dd741cebf99fee35  pro.mini.mrs\n6419d3467e33d0d01a07f0f8efe78b65b002f07e7dc554ecb7b95e7b052fa874  pro.mini.yaml\n25da0c4f500db727b364484130e3c3cb2ceba859904afa5ee436294099765792  pro.mrs\nd3965b8f4b526c85676abf1d6ceec45731cab6030cca56923741da06f2430cb6  pro.plus.list\n19a3183f69fbb22b8437ec17fe6f3bd14966e1411f0792a2bdff68edc98b3225  pro.plus.mini.list\n085ae2e66369c1f6dbe904d13891a77cee39aea6f5f793152860afe9486b4e60  pro.plus.mini.mrs\nb0cf2735328e5268386965bfbca979d06e99070f95245f28b023b8059e1c1b86  pro.plus.mini.yaml\n7f968dc84eba0c18b7eba55fac6fdeac5427c3cf7e3f124625a858dde0d0b06e  pro.plus.mrs\n5ff0a10079010a0d9cb28ff5e89ad04fa7c2e9a9c7ad8c271e00bc7b3862346a  pro.plus.yaml\n8421f6d40615dcd3517524d2cfb4680dfd7be708515ed4e2e2465b5aa9b65fc2  pro.yaml\nc1390b3664256c9ce16c7c073796cb691ad72d0186b77fe1468497fa3d2cbe4f  tif-ips.list\ndb607abbd0e2bd8d132cd7e948a2227893033aa864c2a40405f358f9a2a1376c  tif-ips.mrs\n5bec67e98987244d0fca5495ead945054a9458189c16606389109a173fb04ca0  tif-ips.yaml\n1ac57442b6dd345d10e08cbc11cbfd2d20988a02c17eb0e2eea338e36c944010  tif.list\nbcce94431dfbb693aef56904285cbd3c63721b25f3f083584d4ed0a8639cb1a6  tif.medium.list\nec3fc1b5bb4c8c470c52e9215235359a87dd5b399245da54940f3ef7a4bd0079  tif.medium.mrs\n29ecf6932bf7f106566cd035719c6545b38fcffef1ce97b0ede402cf72280c96  tif.medium.yaml\n40d9a4d993f3636ac29b12ac38c33a676cf0696c7cd8262a45036ac4c3bc0dee  tif.mini.list\n17cc230fc94083c5c73419d870dff3ebc834d3d8e57442a4b331ca34feda9aeb  tif.mini.mrs\n554b7f5ee7eb75b7c8afc1204767ac16226763e16111b6d3e35a5ef68e4948e3  tif.mini.yaml\n0e7584046807c60a9599072741d331ec6cb4cdec2e442c71a013cb419de0e84a  tif.mrs\n1b3909e4cef0dafa7486d66ced405c8eb49a78b39df7b3c866e34808ddbe4941  tif.yaml\ne47518c04165f279ffc1de0d57114f5a054847bb35462d422fc4db13265c2e54  ultimate.list\n9b17e21c055461898123fba6f82393de574c644f89340afbddf2f158de99e511  ultimate.mini.list\n66b38ec24f135394f8d276d57cae584b265282373c12fd405819060d47f75f18  ultimate.mini.mrs\na206e4685fe97772d0e5ba4082a1c9433a02d6482ae761a525301b6a33ae473e  ultimate.mini.yaml\n0c0bc5c28bf0cbd9a302f3a75b25f1b1b259567fa45cf5f8aac628a55dc71e03  ultimate.mrs\n425f5e2fdb3cb4155afa90a72a7ae11bf40d5d1e2980513755452c59e4e4b9ce  ultimate.yaml\n",
+      "rules": [
+        {
+          "out": "light",
+          "src_name": "wildcard/light-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi LIGHT] 基础轻量防护（兼作 Normal 精简版，误杀极低，低内存设备友好）",
+          "mrs": "light.mrs",
+          "artifacts": [
+            "light.mrs",
+            "light.yaml",
+            "light.list"
+          ],
+          "artifact_sizes": {
+            "light.mrs": "815.2 KB",
+            "light.yaml": "2.5 MB",
+            "light.list": "3.0 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 815.2 KB / YAML 2.5 MB / LIST 3.0 MB",
+          "count": 91845,
+          "skipped": 0
+        },
+        {
+          "out": "multi",
+          "src_name": "wildcard/multi-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/multi-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi NORMAL ★家庭推荐] 全面均衡防护，误杀率低，适合无人维护白名单的普通家庭网络",
+          "mrs": "multi.mrs",
+          "artifacts": [
+            "multi.mrs",
+            "multi.yaml",
+            "multi.list"
+          ],
+          "artifact_sizes": {
+            "multi.mrs": "1.5 MB",
+            "multi.yaml": "4.8 MB",
+            "multi.list": "5.8 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.5 MB / YAML 4.8 MB / LIST 5.8 MB",
+          "count": 178002,
+          "skipped": 0
+        },
+        {
+          "out": "pro",
+          "src_name": "wildcard/pro-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi PRO] 官方主力推荐增强版，拦截覆盖更广，偶需配合少量白名单",
+          "mrs": "pro.mrs",
+          "artifacts": [
+            "pro.mrs",
+            "pro.yaml",
+            "pro.list"
+          ],
+          "artifact_sizes": {
+            "pro.mrs": "2.0 MB",
+            "pro.yaml": "6.4 MB",
+            "pro.list": "7.7 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.0 MB / YAML 6.4 MB / LIST 7.7 MB",
+          "count": 236690,
+          "skipped": 0
+        },
+        {
+          "out": "pro.mini",
+          "src_name": "wildcard/pro.mini-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.mini-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi PRO Mini] Pro 的 Top 1M/10M 硬件精简版，适合低内存路由器/移动端",
+          "mrs": "pro.mini.mrs",
+          "artifacts": [
+            "pro.mini.mrs",
+            "pro.mini.yaml",
+            "pro.mini.list"
+          ],
+          "artifact_sizes": {
+            "pro.mini.mrs": "1.0 MB",
+            "pro.mini.yaml": "3.4 MB",
+            "pro.mini.list": "4.1 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.0 MB / YAML 3.4 MB / LIST 4.1 MB",
+          "count": 123753,
+          "skipped": 0
+        },
+        {
+          "out": "pro.plus",
+          "src_name": "wildcard/pro.plus-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi PRO++] 较激进的进阶防护，可能偶发误杀，适合有维护能力的用户",
+          "mrs": "pro.plus.mrs",
+          "artifacts": [
+            "pro.plus.mrs",
+            "pro.plus.yaml",
+            "pro.plus.list"
+          ],
+          "artifact_sizes": {
+            "pro.plus.mrs": "2.1 MB",
+            "pro.plus.yaml": "6.6 MB",
+            "pro.plus.list": "8.1 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.1 MB / YAML 6.6 MB / LIST 8.1 MB",
+          "count": 251084,
+          "skipped": 0
+        },
+        {
+          "out": "pro.plus.mini",
+          "src_name": "wildcard/pro.plus.mini-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus.mini-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi PRO++ Mini] Pro++ 的 Top 1M/10M 硬件精简版",
+          "mrs": "pro.plus.mini.mrs",
+          "artifacts": [
+            "pro.plus.mini.mrs",
+            "pro.plus.mini.yaml",
+            "pro.plus.mini.list"
+          ],
+          "artifact_sizes": {
+            "pro.plus.mini.mrs": "1.1 MB",
+            "pro.plus.mini.yaml": "3.5 MB",
+            "pro.plus.mini.list": "4.3 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.1 MB / YAML 3.5 MB / LIST 4.3 MB",
+          "count": 132251,
+          "skipped": 0
+        },
+        {
+          "out": "ultimate",
+          "src_name": "wildcard/ultimate-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi ULTIMATE 慎用] 极限严格防护，会拦截部分常见追踪导致个别 App 受限，需人工维护白名单",
+          "mrs": "ultimate.mrs",
+          "artifacts": [
+            "ultimate.mrs",
+            "ultimate.yaml",
+            "ultimate.list"
+          ],
+          "artifact_sizes": {
+            "ultimate.mrs": "2.2 MB",
+            "ultimate.yaml": "7.4 MB",
+            "ultimate.list": "8.9 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.2 MB / YAML 7.4 MB / LIST 8.9 MB",
+          "count": 275880,
+          "skipped": 0
+        },
+        {
+          "out": "ultimate.mini",
+          "src_name": "wildcard/ultimate.mini-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate.mini-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[Multi ULTIMATE Mini] Ultimate 的 Top 1M/10M 硬件精简版",
+          "mrs": "ultimate.mini.mrs",
+          "artifacts": [
+            "ultimate.mini.mrs",
+            "ultimate.mini.yaml",
+            "ultimate.mini.list"
+          ],
+          "artifact_sizes": {
+            "ultimate.mini.mrs": "1.1 MB",
+            "ultimate.mini.yaml": "3.6 MB",
+            "ultimate.mini.list": "4.4 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1.1 MB / YAML 3.6 MB / LIST 4.4 MB",
+          "count": 137480,
+          "skipped": 0
+        },
+        {
+          "out": "tif",
+          "src_name": "wildcard/tif-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[TIF Full 安全附加] 完整威胁情报域名（恶意软件/钓鱼/C2/挖矿，~80万~130万条，大内存软路由/服务器用）",
+          "mrs": "tif.mrs",
+          "artifacts": [
+            "tif.mrs",
+            "tif.yaml",
+            "tif.list"
+          ],
+          "artifact_sizes": {
+            "tif.mrs": "6.4 MB",
+            "tif.yaml": "21.2 MB",
+            "tif.list": "26.2 MB"
+          },
+          "artifact_over_cdn_limit": [
+            "tif.yaml",
+            "tif.list"
+          ],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 6.4 MB / YAML 21.2 MB / LIST 26.2 MB",
+          "count": 865864,
+          "skipped": 0
+        },
+        {
+          "out": "tif.medium",
+          "src_name": "wildcard/tif.medium-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[TIF Medium 安全附加] 中等规模威胁情报域名（~28万~40万条，防护与内存均衡，推荐配合 Multi）",
+          "mrs": "tif.medium.mrs",
+          "artifacts": [
+            "tif.medium.mrs",
+            "tif.medium.yaml",
+            "tif.medium.list"
+          ],
+          "artifact_sizes": {
+            "tif.medium.mrs": "2.2 MB",
+            "tif.medium.yaml": "7.3 MB",
+            "tif.medium.list": "9.0 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 2.2 MB / YAML 7.3 MB / LIST 9.0 MB",
+          "count": 298593,
+          "skipped": 0
+        },
+        {
+          "out": "tif.mini",
+          "src_name": "wildcard/tif.mini-onlydomains.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt",
+          "behavior": "domain",
+          "mode": "plain_domain",
+          "desc": "[TIF Mini ★低内存推荐] 轻量威胁情报域名（~12万条，256MB/512MB OpenWrt 路由器与手机首选）",
+          "mrs": "tif.mini.mrs",
+          "artifacts": [
+            "tif.mini.mrs",
+            "tif.mini.yaml",
+            "tif.mini.list"
+          ],
+          "artifact_sizes": {
+            "tif.mini.mrs": "1020.5 KB",
+            "tif.mini.yaml": "3.2 MB",
+            "tif.mini.list": "3.9 MB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 1020.5 KB / YAML 3.2 MB / LIST 3.9 MB",
+          "count": 126554,
+          "skipped": 0
+        },
+        {
+          "out": "tif-ips",
+          "src_name": "ips/tif.txt",
+          "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt",
+          "behavior": "ipcidr",
+          "mode": "plain_ip",
+          "desc": "[TIF IPs 安全附加] 威胁情报恶意 IPv4/CIDR 列表（可配合 TIF 域名列表叠加拦截）",
+          "allow_empty": true,
+          "mrs": "tif-ips.mrs",
+          "artifacts": [
+            "tif-ips.mrs",
+            "tif-ips.yaml",
+            "tif-ips.list"
+          ],
+          "artifact_sizes": {
+            "tif-ips.mrs": "85.2 KB",
+            "tif-ips.yaml": "745.8 KB",
+            "tif-ips.list": "809.9 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 85.2 KB / YAML 745.8 KB / LIST 809.9 KB",
+          "count": 32829,
+          "skipped": 0
+        }
+      ]
+    },
+    "ddns": {
+      "id": "ddns",
+      "tag": "ddns",
+      "title": "OpenWrt DDNS Providers & Custom DDNS (MRS / YAML / LIST)",
+      "is_latest": false,
+      "upstream_repo": "",
+      "upstream_branch": "",
+      "upstream_commit_sha": "482a2da9604c0043291a4f34524773303bac18c6e8eae47bb9f51a6185c4d3c5",
+      "upstream_commit_short": "482a2da",
+      "upstream_commit_date_utc": "2026-12-19T05:01:55Z",
+      "upstream_commit_date_local": "2026-12-19 13:01 (UTC+8)",
+      "source_blobs": {
+        "DDNS": "482a2da9604c0043291a4f34524773303bac18c6e8eae47bb9f51a6185c4d3c5"
+      },
+      "bundle_meta": {
+        "source_url": "https://raw.githubusercontent.com/openwrt/packages/master/net/ddns-scripts/files/usr/share/ddns/list",
+        "fetch_urls": [
+          "https://raw.githubusercontent.com/openwrt/packages/master/net/ddns-scripts/files/usr/share/ddns/list",
+          "https://api.github.com/repos/openwrt/packages/contents/net/ddns-scripts/files/usr/share/ddns/default"
+        ],
+        "parser": "openwrt_packages",
+        "dedup_mode": "smart",
+        "file_prefix": "DDNS",
+        "fetch_degraded": false,
+        "lkg_used": false,
+        "lkg_retained": false,
+        "last_good_scraped_domains": [],
+        "official_count": 84,
+        "excluded_count": 9,
+        "custom_count": 9,
+        "custom_skipped": 0,
+        "collapsed_count": 0,
+        "merged_count": 83
+      },
+      "config_fingerprint": "d65a2a5b4ffeb5313d06c0a21fa59ac5d6525726d763c90372c9d7961f8da1ed",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-15T01:43:32Z",
+      "version_updated_at_local": "2026-12-15 09:43 (UTC+8)",
+      "version_updated_at_dual": "2026-12-15 09:43 (UTC+8) / 2026-12-15 01:43 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "12c5429e66fae2fb6a59ded3469ee6d5fe9f158e31bc4f1e27881115316f02ab  DDNS.LIST\ncf1f278889823f6d9a1b624d07c253e6b68bad360a85ae1d7932ae08023d2b6f  DDNS.MRS\n4d4f0a397db877cdc1a7534d8b96e508c147586e351e14a2dc5f5674148f3cf5  DDNS.YAML\n",
+      "rules": [
+        {
+          "out": "DDNS",
+          "src_name": "OpenWrt DDNS Providers & Custom DDNS + 自定义列表",
+          "url": "https://raw.githubusercontent.com/openwrt/packages/master/net/ddns-scripts/files/usr/share/ddns/list",
+          "behavior": "domain",
+          "mode": "web_domain_bundle",
+          "desc": "DDNS 域名合并规则列表",
+          "mrs": "DDNS.MRS",
+          "artifacts": [
+            "DDNS.MRS",
+            "DDNS.YAML",
+            "DDNS.LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 752 B / YAML 1.6 KB / LIST 2.0 KB",
+          "count": 83,
+          "skipped": 0,
+          "artifact_sizes": {
+            "DDNS.MRS": "752 B",
+            "DDNS.YAML": "1.6 KB",
+            "DDNS.LIST": "2.0 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ]
+        }
+      ]
+    },
+    "schwab": {
+      "id": "schwab",
+      "tag": "schwab",
+      "title": "Charles Schwab Websites (MRS / YAML / LIST)",
+      "is_latest": false,
+      "upstream_repo": "",
+      "upstream_branch": "",
+      "upstream_commit_sha": "f06ac1399ece6cf7e6e4a796911cab70fd6d0691af6ab2d4511bb5aec853b36e",
+      "upstream_commit_short": "f06ac13",
+      "upstream_commit_date_utc": "2026-12-19T05:01:55Z",
+      "upstream_commit_date_local": "2026-12-19 13:01 (UTC+8)",
+      "source_blobs": {
+        "schwab": "f06ac1399ece6cf7e6e4a796911cab70fd6d0691af6ab2d4511bb5aec853b36e"
+      },
+      "bundle_meta": {
+        "source_url": "https://www.schwab.com/other-sites",
+        "fetch_urls": [
+          "https://www.schwab.com/other-sites"
+        ],
+        "parser": "html_links_main",
+        "dedup_mode": "smart",
+        "file_prefix": "schwab",
+        "fetch_degraded": false,
+        "lkg_used": false,
+        "lkg_retained": false,
+        "last_good_scraped_domains": [
+          "aboutschwab.com",
+          "advisorservices.schwab.com",
+          "franchise.schwab.com",
+          "international.schwab.com",
+          "jobs.schwabjobs.com",
+          "schwab.co.uk",
+          "schwab.com",
+          "schwab.com.hk",
+          "schwabcharitable.org",
+          "schwabfoundation.org",
+          "schwabmoneywise.com",
+          "workplacefinancialservices.schwab.com"
+        ],
+        "official_count": 12,
+        "excluded_count": 0,
+        "custom_count": 0,
+        "custom_skipped": 0,
+        "collapsed_count": 4,
+        "merged_count": 8
+      },
+      "config_fingerprint": "135b8aaf4bfd11db84f17d70a8025cda7502ee8cc816895d741f3971259a8947",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-11T20:15:11Z",
+      "version_updated_at_local": "2026-12-12 04:15 (UTC+8)",
+      "version_updated_at_dual": "2026-12-12 04:15 (UTC+8) / 2026-12-11 20:15 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "7c93af3ce6d4f081a6dfd6fa563931a205b5348fe77666f8dc6bfb3cc78032fe  schwab.LIST\ne9ccd5dd9d989d1264ca67083ff620408c4b5d801737da9ea5fd5fb4aea4734f  schwab.MRS\nc98f91c76b4aa78d96d4e8092d883b3895b935185c8ee51e0668afd69e440018  schwab.YAML\n",
+      "rules": [
+        {
+          "out": "schwab",
+          "src_name": "Charles Schwab Websites + 自定义列表",
+          "url": "https://www.schwab.com/other-sites",
+          "behavior": "domain",
+          "mode": "web_domain_bundle",
+          "desc": "schwab 域名合并规则列表",
+          "mrs": "schwab.MRS",
+          "artifacts": [
+            "schwab.MRS",
+            "schwab.YAML",
+            "schwab.LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 179 B / YAML 209 B / LIST 248 B",
+          "count": 8,
+          "skipped": 0,
+          "artifact_sizes": {
+            "schwab.MRS": "179 B",
+            "schwab.YAML": "209 B",
+            "schwab.LIST": "248 B"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ]
+        }
+      ]
+    },
+    "spy": {
+      "id": "spy",
+      "tag": "spy",
+      "title": "spy CSV Rules (MRS / YAML / LIST)",
+      "is_latest": false,
+      "upstream_repo": "ix1911/clash-rules-mrs",
+      "upstream_branch": "main",
+      "upstream_commit_sha": "8fc91a23ea476cc7844f60e39b202d92bceebf7c",
+      "upstream_commit_short": "8fc91a2",
+      "upstream_commit_date_utc": "2026-12-19T04:18:18Z",
+      "upstream_commit_date_local": "2026-12-19 12:18 (UTC+8)",
+      "source_blobs": {
+        "spy": "8fc91a23ea476cc7844f60e39b202d92bceebf7c"
+      },
+      "bundle_meta": {
+        "source_url": "https://github.com/ix1911/clash-rules-mrs/blob/main/data/spy/list.csv",
+        "csv_relpath": "data/spy/list.csv",
+        "file_prefix": "spy",
+        "dedup_mode": "smart",
+        "skip_sentinels": true,
+        "raw_rows": 1731,
+        "skipped": 0,
+        "sentinels_skipped": 6,
+        "groups": [
+          {
+            "token": "A",
+            "label": "A",
+            "count": 348,
+            "collapsed": 4
+          },
+          {
+            "token": "B",
+            "label": "B",
+            "count": 1373,
+            "collapsed": 0
+          }
+        ],
+        "all_count": 1719,
+        "all_collapsed_count": 6
+      },
+      "config_fingerprint": "642f37b3f0dc070b72b51ef919fd0b426cf0af34b790fe0858edc6ecae25f250",
+      "last_completed_slot": "2026-12-19T07:00:00+08:00",
+      "version_updated_at_utc": "2026-12-19T04:18:18Z",
+      "version_updated_at_local": "2026-12-19 12:18 (UTC+8)",
+      "version_updated_at_dual": "2026-12-19 12:18 (UTC+8) / 2026-12-19 04:18 UTC",
+      "last_checked_at_utc": "2026-12-19T05:01:55Z",
+      "last_checked_at_local": "2026-12-19 13:01 (UTC+8)",
+      "last_checked_at_dual": "2026-12-19 13:01 (UTC+8) / 2026-12-19 05:01 UTC",
+      "last_check_result": "no_change",
+      "mihomo_version": "v1.19.35",
+      "checksums_sha256": "2c1e258fb1b7da19373c598fc429ffc5729ccd88c00ba1311728fa1592ae6f95  spy_A.LIST\n5a175bc6be33633b3403ff566e9199ab202410c2acb81ac8c6fed8c6f4221750  spy_A.MRS\n59ee5efe48a9728785c7ae3835848355a12fe6fb2fb3d823696ded211adb41a7  spy_A.YAML\n501c113d7d4f0f2ab107ee474344828849a576166f4d564921d5bb8fd984fc56  spy_ALL.LIST\n1456f83f4070113445352390e751daadb388fdfac683d1d639847e7c15d3d8ff  spy_ALL.MRS\n1831ab58a18c2fe696c8cb13a6b09e3961eee9d01295c6b7e07d36b4c45b5f60  spy_ALL.YAML\n35b777bdb163cb10a788d69e158f6d02a3c277fd31133080c2702ed90a13808d  spy_B.LIST\nd92d57fab698b6d3c34879dcc063c250e62649a5e47e98b012f705bf5a2d4311  spy_B.MRS\n272d4f682743f34b371461ba7f5ade91b883485cbbf402f5a1aebec588f8abe8  spy_B.YAML\n",
+      "rules": [
+        {
+          "out": "spy_A",
+          "src_name": "data/spy/list.csv",
+          "url": "https://github.com/ix1911/clash-rules-mrs/blob/main/data/spy/list.csv",
+          "behavior": "domain",
+          "mode": "data_csv_bundle",
+          "desc": "[分组 A] 域名规则",
+          "mrs": "spy_A.MRS",
+          "artifacts": [
+            "spy_A.MRS",
+            "spy_A.YAML",
+            "spy_A.LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 4.7 KB / YAML 13.2 KB / LIST 15.2 KB",
+          "count": 348,
+          "skipped": 0,
+          "artifact_sizes": {
+            "spy_A.MRS": "4.7 KB",
+            "spy_A.YAML": "13.2 KB",
+            "spy_A.LIST": "15.2 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ]
+        },
+        {
+          "out": "spy_B",
+          "src_name": "data/spy/list.csv",
+          "url": "https://github.com/ix1911/clash-rules-mrs/blob/main/data/spy/list.csv",
+          "behavior": "domain",
+          "mode": "data_csv_bundle",
+          "desc": "[分组 B] 域名规则",
+          "mrs": "spy_B.MRS",
+          "artifacts": [
+            "spy_B.MRS",
+            "spy_B.YAML",
+            "spy_B.LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 12.0 KB / YAML 48.4 KB / LIST 56.4 KB",
+          "count": 1373,
+          "skipped": 0,
+          "artifact_sizes": {
+            "spy_B.MRS": "12.0 KB",
+            "spy_B.YAML": "48.4 KB",
+            "spy_B.LIST": "56.4 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ]
+        },
+        {
+          "out": "spy_ALL",
+          "src_name": "data/spy/list.csv",
+          "url": "https://github.com/ix1911/clash-rules-mrs/blob/main/data/spy/list.csv",
+          "behavior": "domain",
+          "mode": "data_csv_bundle",
+          "desc": "[全量汇总 ALL] 域名规则",
+          "mrs": "spy_ALL.MRS",
+          "artifacts": [
+            "spy_ALL.MRS",
+            "spy_ALL.YAML",
+            "spy_ALL.LIST"
+          ],
+          "status": "ok",
+          "size": "MRS 15.9 KB / YAML 61.5 KB / LIST 71.6 KB",
+          "count": 1719,
+          "skipped": 0,
+          "artifact_sizes": {
+            "spy_ALL.MRS": "15.9 KB",
+            "spy_ALL.YAML": "61.5 KB",
+            "spy_ALL.LIST": "71.6 KB"
+          },
+          "artifact_over_cdn_limit": [],
+          "formats": [
+            "MRS",
+            "YAML",
+            "LIST"
+          ]
+        }
+      ]
+    }
+  }
+}
