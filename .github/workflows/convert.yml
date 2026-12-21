@@ -1,0 +1,2016 @@
+# ==============================================================================
+# Convert Loyalsoldier, HaGeZi & Data CSV Rules to MRS/YAML/LIST — Version: v40.1
+# ==============================================================================
+# 核心架构：单文件模块化工作流（零 checkout）
+#   - 4 大 GitHub 上游仓库：Loyalsoldier×3 + HaGeZi DNS Blocklists
+#   - 本地数据目录自动监控：data/<目录名>/list.csv 自动按分组 + 汇总生成规则
+#   - 可扩展自定义网页规则集：OpenWrt DDNS / Charles Schwab 及任意自定义站点
+#   - 统一三格式输出引擎：所有规则集均原生支持按需生成 MRS / YAML / LIST（全局默认 + 按源精准覆写）
+#   - 发布双通道：独立 GitHub Releases + release 孤儿分支（Raw / jsDelivr CDN）
+# ==============================================================================
+name: Convert Rules (MRS / YAML / LIST)
+run-name: "Convert Rules (MRS/YAML/LIST) [v40.1] · ${{ github.event_name }}"
+
+# ==============================================================================
+# ╔════════════════════════════════════════════════════════════════════════════╗
+# ║                    参数控制中心 (Control Center · v40.1)                   ║
+# ╚════════════════════════════════════════════════════════════════════════════╝
+# 【零基础使用说明】
+#   1. 所有适合人工调整的开关与参数均已集中在本区域，按使用频率分为 7 个模块，无需翻找下方代码。
+#   2. 支持两种修改方式：
+#      - 方式 A（直接改文件）：直接修改下方单引号中的默认值并提交；
+#      - 方式 B（热覆写，推荐）：在仓库 Settings -> Secrets and variables -> Actions -> Variables
+#        中新建同名变量即可随时生效，升级脚本时不会被覆盖。
+#      - 特别说明：标量/开关类变量直接覆盖默认值；列表追加类变量（*_CUSTOM_DOMAINS / *_EXCLUDE_DOMAINS
+#        / CUSTOM_WEB_SOURCES / OUTPUT_FORMATS_OVERRIDES）与内置默认值合并生效。
+# ==============================================================================
+env:
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 1：自动触发与运行总开关（不懂代码也能一键启停）
+  # ════════════════════════════════════════════════════════════════════════════
+  # - AUTO_RUN_ON_SCHEDULE  ：GitHub 内置定时心跳总开关。设为 'false' 可临时暂停所有定时自动编译（手动点击 Run workflow 仍可用）。
+  # - AUTO_COMPILE_ON_PUSH  ：修改 main 分支 data/**/*.csv 时是否自动触发编译。批量整理 CSV 时可临时设为 'false' 避免频繁触发。
+  # - PUSH_SCOPED_DATA_ONLY ：Push 触发时的执行范围。
+  #     * 'true' （默认推荐）：极速增量模式，仅检查并编译 data/ 下的 CSV 清单，不刷其他外部源、不占用当日定时槽位；
+  #     * 'false'            ：Push 触发时顺便对所有规则源执行一次全量上游检查。
+  AUTO_RUN_ON_SCHEDULE: ${{ vars.AUTO_RUN_ON_SCHEDULE || 'true' }}     # 定时自动编译开关：true（默认开启）| false（暂停定时）
+  AUTO_COMPILE_ON_PUSH: ${{ vars.AUTO_COMPILE_ON_PUSH || 'true' }}     # 改 CSV 自动触发编译开关：true（默认开启）| false（暂停）
+  PUSH_SCOPED_DATA_ONLY: ${{ vars.PUSH_SCOPED_DATA_ONLY || 'true' }}   # Push 仅编译 data/ 清单：true（默认极速）| false（全量）
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 2：输出格式控制中心（MRS / YAML / LIST 全局默认 + 按规则集精准定制）
+  # ════════════════════════════════════════════════════════════════════════════
+  # 支持的三种标准输出格式（100% 兼容 Mihomo / Clash / Surge / Shadowrocket / Quantumult X）：
+  #   - MRS  ：Mihomo 二进制规则集（体积最小、加载最快；domain/ipcidr 原生格式）
+  #   - YAML ：标准 Clash/Mihomo 文本规则集（payload: + '+.domain' 或 CIDR；domain/ipcidr）
+  #   - LIST ：通用古典文本规则列表（DOMAIN-SUFFIX / DOMAIN / IP-CIDR / IP-CIDR6；Mihomo 需设 behavior: classical + format: text）
+  #
+  # 1) 全局默认格式（OUTPUT_FORMATS_DEFAULT）：
+  #    所有未在下方单独指定的规则集均按此项生成：
+  #    - 'all'（默认，或写 'MRS/YAML/LIST'）：同时生成全部三种格式（MRS + YAML + LIST）
+  #    - 'MRS' / 'MRS/YAML' / 'YAML/LIST' 等：仅生成列出的 1~2 种格式（分隔符支持 / , + 空格，不区分大小写）
+  #    - 智能优化：若本次需编译的所有规则集均未开启 MRS，流水线将自动跳过下载 Mihomo 内核以节省时间！
+  OUTPUT_FORMATS_DEFAULT: ${{ vars.OUTPUT_FORMATS_DEFAULT || 'all' }}  # 全局默认输出格式：all（三格式）| MRS | MRS/YAML | YAML/LIST 等
+
+  # 2) 按规则集单独定制输出格式（OUTPUT_FORMATS_OVERRIDES，每行一条，未列出则沿用全局默认）：
+  #    - 写法极其宽松，以下写法完全等价且均受支持（支持 # 注释行）：
+  #        spy /all/                  -> spy 生成全部 3 种格式（MRS + YAML + LIST）
+  #        spy MRS/YAML/LIST          -> spy 生成全部 3 种格式
+  #        clash-rules MRS/YAML       -> clash-rules 仅生成 MRS 和 YAML
+  #        hagezi-dns-blocklists: MRS -> hagezi-dns-blocklists 仅生成 MRS（强烈建议关注下方体积提示）
+  #        schwab off                 -> 停用 schwab 规则集（填 off 或 none 可一键停用并自动清理旧目录）
+  #    - 全部可用来源 ID 参考：
+  #        内置仓库源：clash-rules | v2ray-rules-dat | cn-blocked-domain | hagezi-dns-blocklists
+  #        内置网页源：ddns | schwab（及下方 CUSTOM_WEB_SOURCES 中自定义的 id）
+  #        本地 CSV 源：data/ 下的子目录名（例如 data/spy/list.csv -> ID 为 spy）
+  #    - 【体积与 CDN 友好提示】：
+  #        HaGeZi 的 tif（约 100 万条域名）开启 YAML/LIST 后单文件约 27~42 MB，超出 jsDelivr 单文件 20 MB 上限
+  #        （脚本会自动跳过超限文件的 CDN 刷新并在发布页标注使用 Releases/Raw 直链）。
+  #        如果你希望仓库 release 分支保持极致轻量化，只需把下方 `# hagezi-dns-blocklists MRS` 前的 # 去掉即可！
+  OUTPUT_FORMATS_OVERRIDES: |
+    # 示例（取消行首 # 即可按源单独覆盖全局默认格式）：
+    # spy /all/
+    # clash-rules MRS/YAML/LIST
+    # v2ray-rules-dat MRS/YAML/LIST
+    # cn-blocked-domain MRS/YAML/LIST
+    # hagezi-dns-blocklists MRS
+    # ddns MRS/YAML/LIST
+    # schwab MRS/YAML/LIST
+  OUTPUT_FORMATS_OVERRIDES_EXTRA: ${{ vars.OUTPUT_FORMATS_OVERRIDES || '' }}  # 支持通过仓库 Variables 零代码追加/覆写
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 3：定时编译计划（默认每天一次 · 与外部 cron-job.org 07:07 精准对齐）
+  # ════════════════════════════════════════════════════════════════════════════
+  # 外部 cron-job.org（每天 07:07 UTC+8）与内置 4 小时心跳协同机制：
+  #   - 每日槽位起算点设为 07:00 (UTC+8)，此时 Loyalsoldier 上游（06:00 / 06:30）已构建完毕；
+  #   - 外部 07:07 触发并完成后自动锁定今日 07:00 槽位 -> 全天 6 次内置心跳全部秒级跳过，零双跑；
+  #   - 若外部 07:07 漏跑 -> 07:23 (UTC+8) 内置心跳自动兜底补跑；失败按 4h->4h->8h 当日自动重试最多 3 次。
+  #
+  # 常用频率速查（只需改下方参数，无需改 on.schedule.cron）：
+  #   - 每天一次（默认）：SCHEDULE_FREQ='daily'   | CHECK_INTERVAL_HOURS='24'
+  #   - 每 12 小时一次  ：SCHEDULE_FREQ='daily'   | CHECK_INTERVAL_HOURS='12'  （合法范围 1~720）
+  #   - 每周一次（周日）：SCHEDULE_FREQ='weekly'  | SCHEDULE_WEEKDAYS='sun'    （多次如 sun,wed）
+  #   - 每月一次（1号） ：SCHEDULE_FREQ='monthly' | SCHEDULE_MONTHDAYS='1'     （多次如 1,15）
+  SCHEDULE_FREQ: ${{ vars.SCHEDULE_FREQ || 'daily' }}                  # 定时频率：daily（每天）| weekly（每周）| monthly（每月）
+  SCHEDULE_WEEKDAYS: ${{ vars.SCHEDULE_WEEKDAYS || 'sun' }}            # 每周几（仅 weekly 生效）：mon/tue/wed/thu/fri/sat/sun 或 1~7
+  SCHEDULE_MONTHDAYS: ${{ vars.SCHEDULE_MONTHDAYS || '1' }}            # 每月几号（仅 monthly 生效）：1~31，逗号分隔
+  START_TIME: ${{ vars.START_TIME || '07:00' }}                        # 每日计划起算时间（HH:MM，默认 07:00 UTC+8）
+  CHECK_INTERVAL_HOURS: ${{ vars.CHECK_INTERVAL_HOURS || '24' }}       # 仅 daily 生效：检查间隔小时数（1~720，默认 24）
+  TIMEZONE_OFFSET: ${{ vars.TIMEZONE_OFFSET || '8' }}                  # 时区偏移（-12~+14，如 8 / +8 / -5 / 5.5，默认 8）
+  HEARTBEAT_HOURS_UTC: '3,7,11,15,19,23'                               # 内置心跳 UTC 小时（需与下方 on.schedule.cron 一致）
+  HEARTBEAT_MINUTE: '23'                                               # 内置心跳分钟数（0~59，需与下方 on.schedule.cron 一致）
+  EARLY_GRACE_SECONDS: ${{ vars.EARLY_GRACE_SECONDS || '120' }}        # 定时提前触发宽容秒数（0~600，默认 120）
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 4：规则去重与数据清洗策略
+  # ════════════════════════════════════════════════════════════════════════════
+  # - DOMAIN_DEDUP_MODE（适用于本地 data/ CSV 与自定义网页规则集）：
+  #     * smart      （默认推荐）：完全相同去重 + 父子域包含收敛，且显式保留自定义 DOMAIN,/full: 精确规则；
+  #     * strict     （极致精简）：完全相同去重 + 父子域包含收敛 + 吸收已被后缀覆盖的精确规则；
+  #     * exact_only / off       ：仅去除完全相同的重复行，保留所有父域与子域明细。
+  # - IP_CIDR_COLLAPSE ：IP/CIDR 网段聚合开关（true=自动合并重叠与相邻网段；false=仅去重完全相同行）。
+  # - SPY_SKIP_SENTINELS：自动过滤 data/ CSV 中的 HaGeZi 检测探针域（h4g3z1-*.web.app），保持规则纯净。
+  DOMAIN_DEDUP_MODE: ${{ vars.DOMAIN_DEDUP_MODE || 'smart' }}          # 域名去重模式：smart（默认）| strict | exact_only | off
+  IP_CIDR_COLLAPSE: ${{ vars.IP_CIDR_COLLAPSE || 'true' }}             # IP/CIDR 网段聚合去重：true（默认）| false
+  SPY_SKIP_SENTINELS: ${{ vars.SPY_SKIP_SENTINELS || 'true' }}         # 自动过滤 HaGeZi 探针域（h4g3z1-*.web.app）：true | false
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 5：内置上游源裁剪 & 本地 data/ CSV 自动监控目录
+  # ════════════════════════════════════════════════════════════════════════════
+  # 5.1 内置 4 大 GitHub 仓库源启用开关（ENABLED_BUILTIN_SOURCES）：
+  #     - 'all'（默认）：启用全部 4 个内置仓库源；'none' / 'off'：全部停用；
+  #     - 逗号自选：clash-rules,v2ray-rules-dat,cn-blocked-domain,hagezi-dns-blocklists
+  ENABLED_BUILTIN_SOURCES: ${{ vars.ENABLED_BUILTIN_SOURCES || 'all' }} # 内置仓库源开关：all（默认）| none | 逗号自选 ID
+
+  # 5.2 HaGeZi DNS Blocklists 档位裁剪（HAGEZI_VARIANTS）：
+  #     - 'all'（默认全部 12 档）| 'recommended'（家庭 4 档：multi,tif.mini,tif.medium,tif）| 'none'（关闭）
+  #     - 自由组合代号（逗号分隔）：
+  #         Multi 主层级（客户端只选 1 档）：light / multi（★推荐）/ pro / pro.mini / pro.plus / pro.plus.mini / ultimate / ultimate.mini
+  #         TIF 威胁情报（推荐叠加 1 档） ：tif / tif.medium / tif.mini（★低内存推荐）/ tif-ips
+  HAGEZI_VARIANTS: ${{ vars.HAGEZI_VARIANTS || 'all' }}                # HaGeZi 转换档位：all | recommended | none | 逗号组合
+
+  # 5.3 本地 data/ 目录 CSV 清单自动监控（约定优于配置，零 checkout）：
+  #     - 自动扫描默认分支下 `<DATA_CSV_ROOT>/<目录名>/<DATA_CSV_FILENAME>`（如 `data/spy/list.csv`）；
+  #     - 自动以 `<目录名>` 作为独立 Release 标签、孤儿分支目录名与文件前缀（`spy_A.*` / `spy_B.*` / `spy_ALL.*`）；
+  #     - 第 2 列支持任意字母/数字/文字分组标签（相同项自动归组，并自动生成 `_ALL` 汇总）；
+  #     - 临时停用某目录：将目录名加前导下划线（如 `data/_spy/`）或移出 `data/`，旧目录自动清理；
+  #     - 注意：若修改了 DATA_CSV_ROOT（非 data），请同步修改下方 `on.push.paths` 的目录前缀。
+  DATA_CSV_ROOT: ${{ vars.DATA_CSV_ROOT || 'data' }}                   # 监控的数据根目录（默认 data；填 off 关闭自动发现）
+  DATA_CSV_FILENAME: ${{ vars.DATA_CSV_FILENAME || 'list.csv' }}       # 子目录内识别的 CSV 文件名（默认 list.csv，不区分大小写）
+  DATA_CSV_MAX_GROUPS: ${{ vars.DATA_CSV_MAX_GROUPS || '30' }}         # 单份 CSV 最大允许分组数上限（1~100，默认 30，防误传）
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 6：自定义网页规则集（高频编辑区，输出格式同样受模块 2 控制）
+  # ════════════════════════════════════════════════════════════════════════════
+  # - 流水线：仓库/网页抓取（可选）-> 黑名单剔除（exclude_domains）-> 自定义白名单合并（custom_domains）-> 去重收敛；
+  # - 支持零代码扩展：在下方 JSON 数组追加对象即可新增规则源，亦可通过同名 Variables（CUSTOM_WEB_SOURCES / <ID>_*）热覆写；
+  # - 通配符自动转译：*.google.com / +.google.com / 网址 -> 后缀匹配；DOMAIN,api.x.com / full:api.x.com -> 精确匹配。
+  CUSTOM_WEB_SOURCES: |
+    [
+      {
+        "id": "ddns",
+        "tag": "ddns",
+        "file_prefix": "DDNS",
+        "title": "OpenWrt DDNS Providers & Custom DDNS (MRS / YAML / LIST)",
+        "name": "OpenWrt DDNS Providers & Custom DDNS",
+        "description": "实时拉取 OpenWrt 官方仓库（`openwrt/packages` 中 `ddns-scripts` 的 `list` 与 `default/*.json` 动态 DNS 服务商清单），经黑名单过滤、自定义域名合并与去重收敛后输出。",
+        "fetch_urls": [
+          "https://raw.githubusercontent.com/openwrt/packages/master/net/ddns-scripts/files/usr/share/ddns/list",
+          "https://api.github.com/repos/openwrt/packages/contents/net/ddns-scripts/files/usr/share/ddns/default"
+        ],
+        "parser": "openwrt_packages",
+        "min_scraped": 20,
+        "on_fetch_fail": "fail",
+        "include_seed_host": false,
+        "strip_www": false,
+        "exclude_domains": [
+          "cloudflare.com",
+          "google.com",
+          "amazonaws.com",
+          "azure.com",
+          "aliyun.com",
+          "aliyuncs.com",
+          "tencent.com",
+          "qcloud.com",
+          "huaweicloud.com",
+          "digitalocean.com",
+          "godaddy.com",
+          "namecheap.com",
+          "gandi.net",
+          "ovh.com",
+          "ovh.net",
+          "linode.com",
+          "vultr.com",
+          "hetzner.com",
+          "oracle.com",
+          "github.com",
+          "microsoft.com"
+        ],
+        "custom_domains": [
+          "*.d.gv.vc",
+          "*.cloudns.nz",
+          "*.mooo.com",
+          "*.strangled.net",
+          "*.duckdns.org",
+          "*.ddnsfree.com",
+          "*.ooguy.com",
+          "DOMAIN,ipv4.cloudns.net",
+          "DOMAIN,ipv6.cloudns.net"
+        ]
+      },
+      {
+        "id": "schwab",
+        "tag": "schwab",
+        "file_prefix": "schwab",
+        "title": "Charles Schwab Websites (MRS / YAML / LIST)",
+        "name": "Charles Schwab Websites",
+        "description": "实时抓取 Charles Schwab 官方关联站点页面（schwab.com/other-sites）正文区域名，经黑名单过滤、自定义补充合并与去重收敛后输出。",
+        "fetch_urls": [
+          "https://www.schwab.com/other-sites"
+        ],
+        "parser": "html_links_main",
+        "min_scraped": 5,
+        "browser_ua": true,
+        "on_fetch_fail": "fallback_custom",
+        "include_seed_host": true,
+        "strip_www": true,
+        "exclude_domains": [
+          "youtube.com",
+          "youtu.be",
+          "x.com",
+          "twitter.com",
+          "facebook.com",
+          "fb.com",
+          "linkedin.com",
+          "instagram.com",
+          "finra.org",
+          "sipc.org",
+          "fdic.gov",
+          "sec.gov",
+          "apple.com",
+          "google.com",
+          "microsoft.com",
+          "adobe.com",
+          "onetrust.com",
+          "cookiepedia.co.uk"
+        ],
+        "custom_domains": []
+      }
+    ]
+  CUSTOM_WEB_SOURCES_EXTRA: ${{ vars.CUSTOM_WEB_SOURCES || '' }}
+  # 按子项目细粒度覆写/追加（亦可在仓库 Variables 中用 <ID>_SOURCE_URL / <ID>_CUSTOM_DOMAINS / <ID>_EXCLUDE_DOMAINS 热调）
+  DDNS_SOURCE_URL: ${{ vars.DDNS_SOURCE_URL || '' }}
+  DDNS_EXCLUDE_DOMAINS_EXTRA: ${{ vars.DDNS_EXCLUDE_DOMAINS || '' }}
+  DDNS_CUSTOM_DOMAINS_EXTRA: ${{ vars.DDNS_CUSTOM_DOMAINS || '' }}
+  SCHWAB_SOURCE_URL: ${{ vars.SCHWAB_SOURCE_URL || '' }}
+  SCHWAB_EXCLUDE_DOMAINS_EXTRA: ${{ vars.SCHWAB_EXCLUDE_DOMAINS || '' }}
+  SCHWAB_CUSTOM_DOMAINS_EXTRA: ${{ vars.SCHWAB_CUSTOM_DOMAINS || '' }}
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # 模块 7：发布目标、并发性能、重试退避与 CDN 进阶参数
+  # ════════════════════════════════════════════════════════════════════════════
+  WORKFLOW_VERSION: 'v40.1'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页与 state.json）
+  RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}              # 孤儿分支名称（用于 Raw / CDN 线路，严禁与默认分支 main 同名）
+  DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}       # 默认 Mihomo 内核版本：latest（追踪最新）或指定标签如 v1.19.10
+  MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}        # 单周期最大自动重试次数（0~10，默认 3；填 0 关闭周期内重试）
+  RETRY_BACKOFF_HOURS: ${{ vars.RETRY_BACKOFF_HOURS || '4,4,8' }}      # 失败重试退避间隔（小时，逗号分隔，默认 4,4,8 对齐 4 小时心跳）
+  DOWNLOAD_CONCURRENCY: ${{ vars.DOWNLOAD_CONCURRENCY || '6' }}        # 上游规则并行下载线程数（1~16，默认 6）
+  CONVERT_CONCURRENCY: ${{ vars.CONVERT_CONCURRENCY || '4' }}          # 规则转换并行线程数（1~8，默认 4，自动不超过宿主机 CPU 核数）
+  HTTP_TIMEOUT_SEC: ${{ vars.HTTP_TIMEOUT_SEC || '90' }}               # 上游单文件下载超时秒数（15~300，默认 90）
+  JSDELIVR_PURGE_ENABLED: ${{ vars.JSDELIVR_PURGE_ENABLED || 'true' }} # 推送后主动刷新 jsDelivr CDN 缓存：true（默认）| false
+  JSDELIVR_PURGE_DELAY_SEC: ${{ vars.JSDELIVR_PURGE_DELAY_SEC || '4' }} # 刷新 CDN 前的等待秒数（0~15，默认 4）
+  LKG_MAX_DOMAINS: ${{ vars.LKG_MAX_DOMAINS || '2000' }}               # fallback_custom 历史健康快照上限条数（0~5000，默认 2000）
+  # 发布页表格呈现模式：full（默认推荐，全部来源整齐划一展示完整 MRS/YAML/LIST Release · Raw · CDN 三线路）| auto_compact（超 8.8KB 时仅精简 Release 列表页以防总览折叠）
+  RELEASE_NOTES_TABLE_MODE: ${{ vars.RELEASE_NOTES_TABLE_MODE || 'full' }} # 发布页表格模式：full（默认全三线路统一）| auto_compact
+  # 发布页顶部发布时间（@github-actions 发布于 X 前 / published_at）刷新策略：
+  #   - on_compile（默认推荐）：每次该来源发生编译或资产更新后（无论手动、外部脚本、Push 还是定时触发），自动通过 draft 切换刷新 published_at 为最新时间；未变更跳过编译的源保持真实上次更新日期
+  #   - always              ：每次检查运行均刷新所有参与检查的正常来源 published_at（即使上游无变更）
+  #   - off                 ：关闭刷新（保持 GitHub 首次创建 Release 的固定时间）
+  RELEASE_TIME_REFRESH_MODE: ${{ vars.RELEASE_TIME_REFRESH_MODE || 'on_compile' }} # 发布时间刷新：on_compile（默认）| always | off
+
+on:
+  push:
+    # 仅监听默认分支（main）下 data/ 目录内 .csv 清单的新增、修改或删除，绝不监听 release 分支，杜绝死循环；
+    # 触发时自动进入「Scoped Push 极速模式」：只增量重编发生变化的 data/* 清单，跳过未变的其他源且不消耗当日定时槽位！
+    # 注意：若你的仓库默认分支不是 main（例如 master），请同步修改下方 branches 值。
+    branches:
+      - main
+    paths:
+      - "data/**/*.csv"
+  schedule:
+    # 每 4 小时第 23 分钟触发一次轻量心跳（23:23 / 03:23 / 07:23 / 11:23 / 15:23 / 19:23 UTC = 07:23 / 11:23 / 15:23 / 19:23 / 23:23 / 03:23 UTC+8）：
+    #   - 正常情况：外部 cron-job.org 每天 07:07 (UTC+8) 完成更新并锁定今日 07:00 槽位，全天 6 次内置心跳全部秒级跳过；
+    #   - 漏跑兜底：若外部 07:07 未触发，16 分钟后的 07:23 (UTC+8) 心跳立即接管执行；
+    #   - 失败重试：若 07:07 或 07:23 失败，当日内按 4h -> 4h -> 8h 自动于 11:23 / 15:23 / 23:23 (UTC+8) 最多重试 3 次；
+    #   - 省额度且兼容热切换：每月仅 ~180 次轻量唤醒，且无需改 cron 即可通过顶部参数热切每天/每周/每月；
+    #   - 注意：此处小时与分钟必须与上方 env.HEARTBEAT_HOURS_UTC / env.HEARTBEAT_MINUTE 保持一致！
+    - cron: "23 3,7,11,15,19,23 * * *"
+  workflow_dispatch:
+    inputs:
+      mihomo_version:
+        description: "临时指定 mihomo 版本标签（留空则沿用环境变量/默认 latest，如 v1.19.10）"
+        type: string
+        default: ""
+      refresh_release_time:
+        description: "手动强制刷新全部发布页的发布时间（即使上游无变更，用于一键更新旧的“几周前”时间）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: convert-mrs
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 1. Init sources config
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          cat <<'SOURCES_JSON_EOF' > work/sources.json
+          [
+            {
+              "id": "clash-rules",
+              "tag": "clash-rules",
+              "title": "Loyalsoldier/clash-rules (MRS / YAML / LIST)",
+              "is_latest": true,
+              "name": "Loyalsoldier/clash-rules",
+              "upstream_repo": "Loyalsoldier/clash-rules",
+              "upstream_branch": "release",
+              "repo_url": "https://github.com/Loyalsoldier/clash-rules",
+              "sample_mrs": "direct.mrs",
+              "description": "规则来源于 Loyalsoldier/clash-rules（上游每天北京时间 06:30 自动构建），涵盖常用直连、代理、广告拦截、私有网络、Apple/iCloud/Google/GFW 及大陆/局域网/Telegram IP 段。",
+              "rules": [
+                {
+                  "out": "direct",
+                  "src_name": "direct.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "直连域名列表"
+                },
+                {
+                  "out": "proxy",
+                  "src_name": "proxy.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "代理域名列表"
+                },
+                {
+                  "out": "reject",
+                  "src_name": "reject.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/reject.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "广告域名列表"
+                },
+                {
+                  "out": "private",
+                  "src_name": "private.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/private.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "私有网络专用域名列表"
+                },
+                {
+                  "out": "apple",
+                  "src_name": "apple.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/apple.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "Apple 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "icloud",
+                  "src_name": "icloud.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/icloud.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "iCloud 域名列表"
+                },
+                {
+                  "out": "google",
+                  "src_name": "google.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/google.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "[慎用] Google 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "gfw",
+                  "src_name": "gfw.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/gfw.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "GFWList 域名列表"
+                },
+                {
+                  "out": "greatfire",
+                  "src_name": "greatfire.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/greatfire.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "GreatFire 域名列表"
+                },
+                {
+                  "out": "tld-not-cn",
+                  "src_name": "tld-not-cn.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/tld-not-cn.txt",
+                  "behavior": "domain",
+                  "mode": "clash_yaml",
+                  "desc": "非中国大陆使用的顶级域名列表"
+                },
+                {
+                  "out": "telegramcidr",
+                  "src_name": "telegramcidr.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/telegramcidr.txt",
+                  "behavior": "ipcidr",
+                  "mode": "clash_yaml",
+                  "desc": "Telegram 使用的 IP 地址列表"
+                },
+                {
+                  "out": "lancidr",
+                  "src_name": "lancidr.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/lancidr.txt",
+                  "behavior": "ipcidr",
+                  "mode": "clash_yaml",
+                  "desc": "局域网 IP 及保留 IP 地址列表"
+                },
+                {
+                  "out": "cncidr",
+                  "src_name": "cncidr.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/cncidr.txt",
+                  "behavior": "ipcidr",
+                  "mode": "clash_yaml",
+                  "desc": "中国大陆 IP 地址列表"
+                }
+              ],
+              "extras": [
+                {
+                  "name": "applications.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/applications.txt",
+                  "note": "需要直连的常见软件列表（`classical` 进程规则，MRS 格式不支持，请直接引用上游原文件并设置 `behavior: classical`）"
+                }
+              ]
+            },
+            {
+              "id": "v2ray-rules-dat",
+              "tag": "v2ray-rules-dat",
+              "title": "Loyalsoldier/v2ray-rules-dat (MRS / YAML / LIST)",
+              "is_latest": false,
+              "name": "Loyalsoldier/v2ray-rules-dat",
+              "upstream_repo": "Loyalsoldier/v2ray-rules-dat",
+              "upstream_branch": "release",
+              "repo_url": "https://github.com/Loyalsoldier/v2ray-rules-dat",
+              "sample_mrs": "direct-list.mrs",
+              "description": "规则来源于 Loyalsoldier/v2ray-rules-dat（上游每天北京时间 06:00 自动构建）；预处理已统一将裸域名与 `domain:` 规范为后缀匹配、`full:` 转为精确匹配、自动完成 IDN Punycode 转码，并过滤非规则集支持的 `regexp:` / `keyword:` / `include:` 条目。",
+              "rules": [
+                {
+                  "out": "direct-list",
+                  "src_name": "direct-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/direct-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "直连域名列表"
+                },
+                {
+                  "out": "proxy-list",
+                  "src_name": "proxy-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/proxy-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "代理域名列表"
+                },
+                {
+                  "out": "reject-list",
+                  "src_name": "reject-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/reject-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "广告域名列表"
+                },
+                {
+                  "out": "china-list",
+                  "src_name": "china-list.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/china-list.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "@felixonmars/dnsmasq-china-list 中国大陆可直连域名列表"
+                },
+                {
+                  "out": "apple-cn",
+                  "src_name": "apple-cn.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/apple-cn.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Apple 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "google-cn",
+                  "src_name": "google-cn.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/google-cn.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Google 在中国大陆可直连的域名列表"
+                },
+                {
+                  "out": "gfw",
+                  "src_name": "gfw.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/gfw.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "GFWList 域名列表"
+                },
+                {
+                  "out": "win-spy",
+                  "src_name": "win-spy.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-spy.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Windows 操作系统使用的隐私跟踪域名列表"
+                },
+                {
+                  "out": "win-update",
+                  "src_name": "win-update.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-update.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Windows 操作系统使用的系统升级域名列表"
+                },
+                {
+                  "out": "win-extra",
+                  "src_name": "win-extra.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/win-extra.txt",
+                  "behavior": "domain",
+                  "mode": "v2ray_domain",
+                  "desc": "Windows 操作系统使用的附加隐私跟踪域名列表"
+                }
+              ],
+              "extras": [
+                {
+                  "name": "geoip.dat",
+                  "url": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+                  "note": "GeoIP 数据库原文件（二进制 `.dat`，直接引用上游地址即可）"
+                },
+                {
+                  "name": "geosite.dat",
+                  "url": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
+                  "note": "GeoSite 数据库原文件（二进制 `.dat`，直接引用上游地址即可）"
+                }
+              ]
+            },
+            {
+              "id": "cn-blocked-domain",
+              "tag": "cn-blocked-domain",
+              "title": "Loyalsoldier/cn-blocked-domain (MRS / YAML / LIST)",
+              "is_latest": false,
+              "name": "Loyalsoldier/cn-blocked-domain",
+              "upstream_repo": "Loyalsoldier/cn-blocked-domain",
+              "upstream_branch": "release",
+              "repo_url": "https://github.com/Loyalsoldier/cn-blocked-domain",
+              "sample_mrs": "domains.mrs",
+              "description": "规则来源于 Loyalsoldier/cn-blocked-domain，通过 GreatFire Analyzer 获取中国大陆被屏蔽的域名与 IP 地址，经合法性校验、去重与 CIDR 网段聚合后输出。",
+              "rules": [
+                {
+                  "out": "domains",
+                  "src_name": "domains.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/domains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "中国大陆被屏蔽域名列表"
+                },
+                {
+                  "out": "ip",
+                  "src_name": "ip.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/ip.txt",
+                  "behavior": "ipcidr",
+                  "mode": "plain_ip",
+                  "desc": "中国大陆被屏蔽 IP 地址列表",
+                  "allow_empty": true
+                },
+                {
+                  "out": "deduplicated-domains",
+                  "src_name": "deduplicated-domains.txt",
+                  "url": "https://raw.githubusercontent.com/Loyalsoldier/cn-blocked-domain/release/deduplicated-domains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "因父域名已存在而被移除的子域名",
+                  "allow_empty": true
+                }
+              ],
+              "extras": []
+            },
+            {
+              "id": "hagezi-dns-blocklists",
+              "tag": "hagezi-dns-blocklists",
+              "title": "HaGeZi DNS Blocklists (MRS / YAML / LIST)",
+              "is_latest": false,
+              "name": "hagezi/dns-blocklists",
+              "upstream_repo": "hagezi/dns-blocklists",
+              "upstream_branch": "main",
+              "repo_url": "https://github.com/hagezi/dns-blocklists",
+              "sample_mrs": "multi.mrs",
+              "description": "规则来源于 HaGeZi 官方仓库（hagezi/dns-blocklists，每天北京时间 19:00 自动构建），提取官方 `wildcard/*-onlydomains.txt` 与 `ips/tif.txt`。**选配建议**：Multi 系列按需**仅选 1 档**（家庭无人维护白名单首选 `multi`）；**TIF 威胁情报**为安全附加列表，推荐叠加（低内存路由选 `tif.mini` / `tif.medium`，大内存软路由选 `tif`）。注：单文件超 20 MB 时请使用 Release 或 Raw 直链。",
+              "rules": [
+                {
+                  "out": "light",
+                  "src_name": "wildcard/light-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi LIGHT] 基础轻量防护（兼作 Normal 精简版，误杀极低，低内存设备友好）"
+                },
+                {
+                  "out": "multi",
+                  "src_name": "wildcard/multi-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/multi-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi NORMAL ★家庭推荐] 全面均衡防护，误杀率低，适合无人维护白名单的普通家庭网络"
+                },
+                {
+                  "out": "pro",
+                  "src_name": "wildcard/pro-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi PRO] 官方主力推荐增强版，拦截覆盖更广，偶需配合少量白名单"
+                },
+                {
+                  "out": "pro.mini",
+                  "src_name": "wildcard/pro.mini-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.mini-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi PRO Mini] Pro 的 Top 1M/10M 硬件精简版，适合低内存路由器/移动端"
+                },
+                {
+                  "out": "pro.plus",
+                  "src_name": "wildcard/pro.plus-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi PRO++] 较激进的进阶防护，可能偶发误杀，适合有维护能力的用户"
+                },
+                {
+                  "out": "pro.plus.mini",
+                  "src_name": "wildcard/pro.plus.mini-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus.mini-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi PRO++ Mini] Pro++ 的 Top 1M/10M 硬件精简版"
+                },
+                {
+                  "out": "ultimate",
+                  "src_name": "wildcard/ultimate-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi ULTIMATE 慎用] 极限严格防护，会拦截部分常见追踪导致个别 App 受限，需人工维护白名单"
+                },
+                {
+                  "out": "ultimate.mini",
+                  "src_name": "wildcard/ultimate.mini-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate.mini-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[Multi ULTIMATE Mini] Ultimate 的 Top 1M/10M 硬件精简版"
+                },
+                {
+                  "out": "tif",
+                  "src_name": "wildcard/tif-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[TIF Full 安全附加] 完整威胁情报域名（恶意软件/钓鱼/C2/挖矿，~80万~130万条，大内存软路由/服务器用）"
+                },
+                {
+                  "out": "tif.medium",
+                  "src_name": "wildcard/tif.medium-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[TIF Medium 安全附加] 中等规模威胁情报域名（~28万~40万条，防护与内存均衡，推荐配合 Multi）"
+                },
+                {
+                  "out": "tif.mini",
+                  "src_name": "wildcard/tif.mini-onlydomains.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt",
+                  "behavior": "domain",
+                  "mode": "plain_domain",
+                  "desc": "[TIF Mini ★低内存推荐] 轻量威胁情报域名（~12万条，256MB/512MB OpenWrt 路由器与手机首选）"
+                },
+                {
+                  "out": "tif-ips",
+                  "src_name": "ips/tif.txt",
+                  "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt",
+                  "behavior": "ipcidr",
+                  "mode": "plain_ip",
+                  "desc": "[TIF IPs 安全附加] 威胁情报恶意 IPv4/CIDR 列表（可配合 TIF 域名列表叠加拦截）",
+                  "allow_empty": true
+                }
+              ],
+              "extras": [
+                {
+                  "name": "HaGeZi 官方说明与选配速查表",
+                  "url": "https://github.com/hagezi/dns-blocklists/blob/main/CHEATSHEET.md",
+                  "note": "官方各档位包含矩阵、CNAME 优化机制说明与白名单反馈入口"
+                }
+              ]
+            }
+          ]
+          SOURCES_JSON_EOF
+
+      - name: 2. Init modular pipeline engine (v40.1)
+        run: |
+          set -euo pipefail
+          cat <<'ENGINE_PY_EOF' > work/engine.py
+          """Self-contained modular pipeline engine for Loyalsoldier, HaGeZi, data/ CSV & custom web-domain bundles (v40.1).
+
+          Subcommands:
+            schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
+                              jitter-proof retry backoff & max-retry cap, and per-source retry targeting
+            upstream        - Fault-isolated check of upstream commits, .txt blob SHAs, Release checksums,
+                              and orphan branch exact file-set + checksum integrity
+            mihomo          - Resolve & download mihomo binary with strict semver asset matching
+            convert         - Fault-isolated parallel download (commit-SHA pinned to bypass raw CDN cache),
+                              preprocess (incl. fullwidth dot IDN normalization), mihomo convert & verify
+            render          - Merge per-source state, compute backoff retry schedules for any failed source,
+                              and render Release Notes + orphan branch README
+            publish         - Idempotent & transactional sync of Releases + zero-clone Git Data API / orphan push
+                              using env-isolated Git credentials (zero secrets in CLI args or error strings)
+            report-failure  - Global fallback on catastrophic errors (respects already-completed sources during
+                              targeted retries, handles orphan-branch-only failures, redacts all secrets)
+            verify          - Final gate: exits non-zero if any source failed so GitHub Actions alerts the owner
+          """
+
+          from __future__ import annotations
+
+          import base64
+          import calendar
+          import csv
+          import concurrent.futures
+          import datetime
+          import gzip
+          import hashlib
+          import html.parser
+          import http.client
+          import io
+          import ipaddress
+          import json
+          import math
+          import os
+          import pathlib
+          import re
+          import shutil
+          import stat
+          import subprocess
+          import sys
+          import threading
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from typing import Any
+
+          WORK_DIR = pathlib.Path("work")
+          RAW_DIR = WORK_DIR / "raw"
+          CLEAN_DIR = WORK_DIR / "clean"
+          OUT_DIR = WORK_DIR / "out"
+          SOURCES_FILE = WORK_DIR / "sources.json"
+          ERROR_FILE = WORK_DIR / "error_info.json"
+          PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
+          PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
+
+          DEFAULT_WORKFLOW_VERSION = "v40.1"
+          BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          DEFAULT_LKG_MAX_DOMAINS = 2000
+          DEFAULT_EARLY_GRACE_SECONDS = 120
+          DEFAULT_START_TIME = "07:00"
+          DEFAULT_HEARTBEAT_MINUTE = "23"
+          DEFAULT_HEARTBEAT_HOURS_UTC = "3,7,11,15,19,23"
+          SCHEDULE_FREQS = frozenset({"daily", "weekly", "monthly"})
+          WEEKDAY_MAP = {
+              "mon": 0, "monday": 0, "1": 0,
+              "tue": 1, "tues": 1, "tuesday": 1, "2": 1,
+              "wed": 2, "wednesday": 2, "3": 2,
+              "thu": 3, "thur": 3, "thurs": 3, "thursday": 3, "4": 3,
+              "fri": 4, "friday": 4, "5": 4,
+              "sat": 5, "saturday": 5, "6": 5,
+              "sun": 6, "sunday": 6, "7": 6, "0": 6,
+          }
+          WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+          DOMAIN_DEDUP_MODES = frozenset({"smart", "strict", "exact_only", "off"})
+          JSDELIVR_MAX_FILE_BYTES = 20 * 1024 * 1024  # jsDelivr GitHub single-file limit (20 MB)
+          HAGEZI_SOURCE_ID = "hagezi-dns-blocklists"
+          HAGEZI_PRESET_RECOMMENDED = ("multi", "tif.mini", "tif.medium", "tif")
+          HAGEZI_VARIANT_ALIASES = {
+              "normal": "multi",
+              "multi-normal": "multi",
+              "multi.normal": "multi",
+              "pro-mini": "pro.mini",
+              "pro_mini": "pro.mini",
+              "pro-plus": "pro.plus",
+              "pro_plus": "pro.plus",
+              "pro++": "pro.plus",
+              "pro-plus-mini": "pro.plus.mini",
+              "pro_plus_mini": "pro.plus.mini",
+              "pro++mini": "pro.plus.mini",
+              "ultimate-mini": "ultimate.mini",
+              "ultimate_mini": "ultimate.mini",
+              "tif-full": "tif",
+              "tif.full": "tif",
+              "tif-medium": "tif.medium",
+              "tif_medium": "tif.medium",
+              "tif-mini": "tif.mini",
+              "tif_mini": "tif.mini",
+              "tif.ips": "tif-ips",
+              "tif_ips": "tif-ips",
+              "tif-ip": "tif-ips",
+          }
+          DEFAULT_DATA_CSV_ROOT = "data"
+          DEFAULT_DATA_CSV_FILENAME = "list.csv"
+          DEFAULT_DATA_CSV_MAX_GROUPS = 30
+          HAGEZI_SENTINEL_RE = re.compile(r"^h4g3z1-[a-z0-9._-]+\.web\.app$")
+          CSV_HEADER_DOMAIN_KEYS = frozenset({"domain", "domains", "host", "hostname", "url", "website", "rule", "网址", "域名"})
+          CSV_HEADER_GROUP_KEYS = frozenset({"grade", "type", "class", "category", "group", "tag", "label", "level", "类型", "分类", "等级", "分组"})
+          GROUP_TOKEN_SAFE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+          CANONICAL_OUTPUT_FORMATS = ("MRS", "YAML", "LIST")
+          OUTPUT_FORMAT_ALIASES = {
+              "mrs": "MRS",
+              "yaml": "YAML",
+              "yml": "YAML",
+              "list": "LIST",
+          }
+          DEFAULT_DOWNLOAD_CONCURRENCY = 6
+          DEFAULT_CONVERT_CONCURRENCY = 4
+          DEFAULT_HTTP_TIMEOUT_SEC = 90
+          RELEASE_NOTES_PREVIEW_SAFE_CHARS = 8800  # GitHub /releases list view truncates raw Markdown around ~9,500 chars
+          TITLE_FMT_SUFFIX_RE = re.compile(r"\s*\((?:(?:MRS|YAML|LIST)(?:\s*/\s*(?:MRS|YAML|LIST))*)\)\s*$", re.IGNORECASE)
+          RELEASE_NOTES_TABLE_MODES = frozenset({"full", "auto_compact"})
+          RELEASE_TIME_REFRESH_MODES = frozenset({"on_compile", "always", "off"})
+          LEGACY_BUNDLE_OUT_RE = re.compile(r"^(.+)_(MRS|YAML|LIST)$", re.IGNORECASE)
+
+          WORKFLOW_VERSION = os.environ.get("WORKFLOW_VERSION", DEFAULT_WORKFLOW_VERSION).strip() or DEFAULT_WORKFLOW_VERSION
+          API_BASE = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+
+          FAILURE_BANNER_START = "<!-- MRS-FAILURE-BANNER-START -->"
+          FAILURE_BANNER_END = "<!-- MRS-FAILURE-BANNER-END -->"
+          FAILURE_BANNER_RE = re.compile(
+              rf"{re.escape(FAILURE_BANNER_START)}.*?{re.escape(FAILURE_BANNER_END)}\s*",
+              re.DOTALL,
+          )
+
+          TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+          VERSION_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+          MIHOMO_ASSET_PATTERNS = (
+              re.compile(r"^mihomo-linux-amd64-compatible-v\d+\.\d+.*\.gz$"),
+              re.compile(r"^mihomo-linux-amd64-v1-v\d+\.\d+.*\.gz$"),
+              re.compile(r"^mihomo-linux-amd64-v\d+\.\d+.*\.gz$"),
+              re.compile(r"^mihomo-linux-amd64-v2-v\d+\.\d+.*\.gz$"),
+              re.compile(r"^mihomo-linux-amd64-v3-v\d+\.\d+.*\.gz$"),
+          )
+          LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
+          ASCII_DOMAIN_RE = re.compile(
+              r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$"
+          )
+          VALID_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$")
+          CLASH_ITEM_RE = re.compile(r"^\s*-\s+(.*)$")
+          BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+          ROOT_ALLOWED_FILES = frozenset({"README.md", "state.json", "checksums.sha256"})
+          ARTIFACT_SUFFIXES = (".mrs", ".yaml", ".list")
+          DDNS_MIN_OFFICIAL_DOMAINS = 20
+          BRACKET_IP_RE = re.compile(r"^\[([^\]]+)\](?::\d+)?$")
+          AUTH_HEADER_RE = re.compile(r"(?i)(AUTHORIZATION\s*:\s*(?:basic|bearer)\s+)\S+")
+          IDN_DOT_TRANS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+
+          REQUIRED_PREV_FIELDS = (
+              "version_updated_at_utc",
+              "mihomo_version",
+              "checksums_sha256",
+              "rules",
+          )
+
+          STAGE_LABELS = {
+              "schedule": "调度门控检查",
+              "upstream": "上游提交与资产校验",
+              "mihomo": "下载 Mihomo 内核",
+              "convert": "上游规则下载与多格式转换",
+              "render": "渲染发布页文档",
+              "publish": "同步 GitHub Releases / 分支",
+              "publish_branch": "同步 release 孤儿分支（Raw/CDN 线路）",
+          }
+
+
+          # ==============================================================================
+          # Shared Utilities, Secret Redaction & Parameter Parsers
+          # ==============================================================================
+          def as_dict(value: Any) -> dict:
+              return value if isinstance(value, dict) else {}
+
+
+          def as_list(value: Any) -> list:
+              return value if isinstance(value, list) else []
+
+
+          def is_artifact_filename(path_or_name: str) -> bool:
+              return pathlib.Path(path_or_name).suffix.lower() in ARTIFACT_SUFFIXES
+
+
+          def list_artifact_files(directory: pathlib.Path) -> list[pathlib.Path]:
+              if not directory.exists():
+                  return []
+              return sorted(
+                  (p for p in directory.iterdir() if p.is_file() and is_artifact_filename(p.name)),
+                  key=lambda p: p.name,
+              )
+
+
+          def has_artifact_files(directory: pathlib.Path) -> bool:
+              return bool(list_artifact_files(directory))
+
+
+          def get_rule_artifact_names(rule: dict) -> list[str]:
+              if rule.get("status") != "ok":
+                  return []
+              arts = [str(a) for a in as_list(rule.get("artifacts")) if isinstance(a, str) and a.strip()]
+              if arts:
+                  return arts
+              mrs = rule.get("mrs")
+              return [str(mrs)] if isinstance(mrs, str) and mrs.strip() else []
+
+
+          def safe_int(value: Any, default: int = 0, min_val: int | None = None) -> int:
+              if isinstance(value, bool):
+                  return default
+              try:
+                  num = int(value)
+              except (TypeError, ValueError):
+                  return default
+              if min_val is not None and num < min_val:
+                  return min_val
+              return num
+
+
+          def parse_bool_env(env_name: str, default: bool) -> bool:
+              raw = os.environ.get(env_name, "").strip().lower()
+              if not raw:
+                  return default
+              if raw in ("1", "true", "yes", "on"):
+                  return True
+              if raw in ("0", "false", "no", "off"):
+                  return False
+              raise ValueError(f"Invalid boolean {env_name}='{raw}', expected true/false (or 1/0, yes/no, on/off)")
+
+
+          def parse_domain_dedup_mode(raw: str | None = None) -> str:
+              val = (os.environ.get("DOMAIN_DEDUP_MODE", "smart") if raw is None else str(raw)).strip().lower() or "smart"
+              if val not in DOMAIN_DEDUP_MODES:
+                  raise ValueError(
+                      f"Invalid DOMAIN_DEDUP_MODE '{val}', expected one of: smart, strict, exact_only, off"
+                  )
+              return val
+
+
+          def parse_early_grace_seconds(*, fallback_on_error: bool = False) -> int:
+              raw = os.environ.get("EARLY_GRACE_SECONDS", str(DEFAULT_EARLY_GRACE_SECONDS)).strip() or str(DEFAULT_EARLY_GRACE_SECONDS)
+              try:
+                  sec = int(raw)
+                  if not (0 <= sec <= 600):
+                      raise ValueError(f"EARLY_GRACE_SECONDS must be in 0..600, got: {sec}")
+                  return sec
+              except ValueError as exc:
+                  if fallback_on_error:
+                      return DEFAULT_EARLY_GRACE_SECONDS
+                  raise ValueError(f"Invalid EARLY_GRACE_SECONDS '{raw}', expected integer 0..600") from exc
+
+
+          def parse_lkg_max_domains() -> int:
+              raw = os.environ.get("LKG_MAX_DOMAINS", str(DEFAULT_LKG_MAX_DOMAINS)).strip() or str(DEFAULT_LKG_MAX_DOMAINS)
+              try:
+                  val = int(raw)
+              except ValueError as exc:
+                  raise ValueError(f"Invalid LKG_MAX_DOMAINS '{raw}', expected integer 0..5000") from exc
+              if not (0 <= val <= 5000):
+                  raise ValueError(f"LKG_MAX_DOMAINS must be in 0..5000, got: {val}")
+              return val
+
+
+          def parse_data_csv_max_groups() -> int:
+              raw = os.environ.get("DATA_CSV_MAX_GROUPS", str(DEFAULT_DATA_CSV_MAX_GROUPS)).strip() or str(DEFAULT_DATA_CSV_MAX_GROUPS)
+              try:
+                  val = int(raw)
+              except ValueError as exc:
+                  raise ValueError(f"Invalid DATA_CSV_MAX_GROUPS '{raw}', expected integer 1..100") from exc
+              if not (1 <= val <= 100):
+                  raise ValueError(f"DATA_CSV_MAX_GROUPS must be in 1..100, got: {val}")
+              return val
+
+
+          def parse_bounded_int_env(env_name: str, default: int, min_val: int, max_val: int) -> int:
+              raw = os.environ.get(env_name, str(default)).strip() or str(default)
+              try:
+                  val = int(raw)
+              except ValueError as exc:
+                  raise ValueError(f"Invalid {env_name} '{raw}', expected integer {min_val}..{max_val}") from exc
+              if not (min_val <= val <= max_val):
+                  raise ValueError(f"{env_name} must be in {min_val}..{max_val}, got: {val}")
+              return val
+
+
+          def parse_output_format_spec(raw_spec: str, *, allow_empty: bool = False) -> list[str]:
+              """Parse human-friendly format specs like 'all', '/all/', 'MRS/YAML/LIST', 'mrs,yaml', 'off'."""
+              cleaned = raw_spec.strip().strip("/").strip()
+              if not cleaned:
+                  if allow_empty:
+                      return []
+                  raise ValueError("Output format spec cannot be empty (use 'all', 'MRS/YAML/LIST', or 'off')")
+              low = cleaned.lower()
+              if low in ("all", "*"):
+                  return list(CANONICAL_OUTPUT_FORMATS)
+              if low in ("off", "none", "false", "0", "disabled"):
+                  if allow_empty:
+                      return []
+                  raise ValueError(f"Global OUTPUT_FORMATS_DEFAULT cannot be '{raw_spec}'; specify at least one of MRS/YAML/LIST")
+
+              selected: set[str] = set()
+              for tok in re.split(r"[/,+|\s;]+", cleaned):
+                  t = tok.strip().strip("/").lower()
+                  if not t:
+                      continue
+                  if t in ("all", "*"):
+                      return list(CANONICAL_OUTPUT_FORMATS)
+                  if t in ("off", "none", "disabled"):
+                      if allow_empty:
+                          return []
+                      raise ValueError(f"Invalid format token '{tok}' in global default")
+                  canon = OUTPUT_FORMAT_ALIASES.get(t)
+                  if not canon:
+                      raise ValueError(
+                          f"Invalid output format '{tok}' in '{raw_spec}', expected: all, MRS, YAML, LIST"
+                          + (" (or off/none)" if allow_empty else "")
+                      )
+                  selected.add(canon)
+              if not selected:
+                  raise ValueError(f"No valid output format parsed from '{raw_spec}'")
+              return [fmt for fmt in CANONICAL_OUTPUT_FORMATS if fmt in selected]
+
+
+          def load_output_format_policy() -> tuple[list[str], dict[str, list[str]]]:
+              """Return (default_formats, per_source_lower_id_overrides) from Control Center env & Variables."""
+              default_raw = os.environ.get("OUTPUT_FORMATS_DEFAULT", "all").strip() or "all"
+              default_formats = parse_output_format_spec(default_raw, allow_empty=False)
+
+              overrides: dict[str, list[str]] = {}
+              for env_name in ("OUTPUT_FORMATS_OVERRIDES", "OUTPUT_FORMATS_OVERRIDES_EXTRA"):
+                  raw_block = os.environ.get(env_name, "")
+                  if not raw_block or not raw_block.strip():
+                      continue
+                  for raw_line in raw_block.splitlines():
+                      line = raw_line.split("#", 1)[0].strip()
+                      if not line:
+                          continue
+                      for entry in line.split(";"):
+                          ent = entry.strip()
+                          if not ent:
+                              continue
+                          m = re.match(r"^([A-Za-z0-9._-]+)\s*(?:[:=]\s*|\s+)(.+)$", ent)
+                          if not m:
+                              raise ValueError(
+                                  f"Invalid line in {env_name}: '{ent}' (expected '<source_id> <formats>', "
+                                  "e.g. 'spy /all/' or 'hagezi-dns-blocklists MRS')"
+                              )
+                          sid_key = m.group(1).strip().lower()
+                          fmt_spec = m.group(2).strip()
+                          overrides[sid_key] = parse_output_format_spec(fmt_spec, allow_empty=True)
+              return default_formats, overrides
+
+
+          def resolve_source_output_formats(sid: str, default_formats: list[str], overrides: dict[str, list[str]]) -> list[str]:
+              key = sid.strip().lower()
+              if key in overrides:
+                  return list(overrides[key])
+              return list(default_formats)
+
+
+          def format_dynamic_source_title(raw_title: str, output_formats: list[str]) -> str:
+              """Dynamically synchronize the '(MRS / YAML / LIST)' suffix in source titles with actual enabled formats."""
+              base = TITLE_FMT_SUFFIX_RE.sub("", str(raw_title or "").strip()).strip()
+              fmts = list(output_formats or CANONICAL_OUTPUT_FORMATS)
+              return f"{base} ({' / '.join(fmts)})" if base else f"({' / '.join(fmts)})"
+
+
+          def parse_release_notes_table_mode() -> str:
+              val = os.environ.get("RELEASE_NOTES_TABLE_MODE", "full").strip().lower() or "full"
+              if val not in RELEASE_NOTES_TABLE_MODES:
+                  raise ValueError(f"Invalid RELEASE_NOTES_TABLE_MODE '{val}', expected one of: full, auto_compact")
+              return val
+
+
+          def parse_release_time_refresh_mode() -> str:
+              val = os.environ.get("RELEASE_TIME_REFRESH_MODE", "on_compile").strip().lower() or "on_compile"
+              if val not in RELEASE_TIME_REFRESH_MODES:
+                  raise ValueError(
+                      f"Invalid RELEASE_TIME_REFRESH_MODE '{val}', expected one of: on_compile, always, off"
+                  )
+              return val
+
+
+          def url_quote(segment: str) -> str:
+              return urllib.parse.quote(segment, safe="")
+
+
+          def validate_release_branch(raw: str | None) -> str:
+              branch = (raw or "release").strip() or "release"
+              if (
+                  not BRANCH_SAFE_RE.fullmatch(branch)
+                  or ".." in branch
+                  or "//" in branch
+                  or branch.endswith(("/", ".", ".lock"))
+                  or "/." in branch
+                  or branch.startswith("-")
+              ):
+                  raise ValueError(f"Unsafe or invalid RELEASE_BRANCH: '{branch}'")
+              return branch
+
+
+          def resolve_requested_mihomo_version() -> str:
+              for key in ("INPUT_MIHOMO_VERSION", "REQ_MIHOMO_VERSION", "REQ_VERSION", "DEFAULT_MIHOMO_VERSION"):
+                  val = os.environ.get(key, "").strip()
+                  if val:
+                      return val
+              return "latest"
+
+
+          def redact_secrets(text: str) -> str:
+              """Defense-in-depth redaction so tokens/auth headers can never leak into logs, state, or Release notes."""
+              out = AUTH_HEADER_RE.sub(r"\1[REDACTED]", str(text))
+              tok = os.environ.get("GH_TOKEN", "").strip()
+              if tok:
+                  out = out.replace(tok, "[REDACTED]")
+                  b64 = base64.b64encode(f"x-access-token:{tok}".encode("utf-8")).decode("ascii")
+                  out = out.replace(b64, "[REDACTED]")
+              return out
+
+
+          def parse_heartbeat_minute(raw: str | None = None, *, fallback_on_error: bool = False) -> int:
+              val_str = (
+                  os.environ.get("HEARTBEAT_MINUTE", DEFAULT_HEARTBEAT_MINUTE) if raw is None else raw
+              ).strip() or DEFAULT_HEARTBEAT_MINUTE
+              try:
+                  m = int(val_str)
+                  if not (0 <= m <= 59):
+                      raise ValueError(f"HEARTBEAT_MINUTE must be in 0..59, got: {m}")
+                  return m
+              except ValueError as exc:
+                  if fallback_on_error:
+                      return int(DEFAULT_HEARTBEAT_MINUTE)
+                  raise ValueError(f"Invalid HEARTBEAT_MINUTE '{val_str}', expected integer 0..59") from exc
+
+
+          def parse_heartbeat_hours_utc(raw: str | None = None, *, fallback_on_error: bool = False) -> list[int]:
+              val_str = (
+                  os.environ.get("HEARTBEAT_HOURS_UTC", DEFAULT_HEARTBEAT_HOURS_UTC) if raw is None else raw
+              ).strip() or DEFAULT_HEARTBEAT_HOURS_UTC
+              if val_str == "*":
+                  return list(range(24))
+              try:
+                  hours: set[int] = set()
+                  for tok in val_str.split(","):
+                      t = tok.strip()
+                      if not t:
+                          continue
+                      h = int(t)
+                      if not (0 <= h <= 23):
+                          raise ValueError(f"Hour out of range 0..23: {h}")
+                      hours.add(h)
+                  if not hours:
+                      raise ValueError("Empty HEARTBEAT_HOURS_UTC")
+                  return sorted(hours)
+              except ValueError as exc:
+                  if fallback_on_error:
+                      return [3, 7, 11, 15, 19, 23]
+                  raise ValueError(
+                      f"Invalid HEARTBEAT_HOURS_UTC '{val_str}', expected '*' or comma-separated UTC hours 0..23"
+                  ) from exc
+
+
+          def parse_tz_offset(raw: str) -> float:
+              cleaned = raw.strip().upper()
+              if cleaned.startswith("UTC"):
+                  cleaned = cleaned[3:].strip()
+              try:
+                  offset = float(cleaned)
+              except ValueError as exc:
+                  raise ValueError(f"Invalid TIMEZONE_OFFSET '{raw}', expected number like 8, +8, -5") from exc
+              if not (-12.0 <= offset <= 14.0):
+                  raise ValueError(f"TIMEZONE_OFFSET must be between -12 and +14, got: {offset}")
+              return offset
+
+
+          def parse_max_retries(raw: str) -> int:
+              try:
+                  val = int(raw.strip())
+              except ValueError as exc:
+                  raise ValueError(f"Invalid MAX_RETRIES_PER_SLOT '{raw}', expected integer 0..10") from exc
+              if not (0 <= val <= 10):
+                  raise ValueError(f"MAX_RETRIES_PER_SLOT must be between 0 and 10, got: {val}")
+              return val
+
+
+          def parse_backoff_hours(raw: str) -> list[int]:
+              parts = [p.strip() for p in raw.split(",") if p.strip()]
+              if not parts:
+                  return [4, 4, 8]
+              result = []
+              for p in parts:
+                  try:
+                      h = int(p)
+                  except ValueError as exc:
+                      raise ValueError(f"Invalid RETRY_BACKOFF_HOURS item '{p}', expected positive integer hours") from exc
+                  if not (1 <= h <= 24):
+                      raise ValueError(f"RETRY_BACKOFF_HOURS values must be in 1..24, got: {h}")
+                  result.append(h)
+              return result
+
+
+          def tz_from_offset(offset_hours: float) -> datetime.timezone:
+              return datetime.timezone(datetime.timedelta(hours=offset_hours))
+
+
+          def format_tz_label(offset_hours: float) -> str:
+              total_mins = int(round(abs(offset_hours) * 60))
+              if total_mins == 0:
+                  return "UTC+0"
+              sign = "+" if offset_hours >= 0 else "-"
+              hours, mins = divmod(total_mins, 60)
+              if mins == 0:
+                  return f"UTC{sign}{hours}"
+              return f"UTC{sign}{hours}:{mins:02d}"
+
+
+          def format_dt_pair(dt_utc: datetime.datetime, offset_hours: float) -> tuple[str, str, str]:
+              if dt_utc.tzinfo is None:
+                  dt_utc = dt_utc.replace(tzinfo=datetime.timezone.utc)
+              else:
+                  dt_utc = dt_utc.astimezone(datetime.timezone.utc)
+              tz_local = tz_from_offset(offset_hours)
+              tz_label = format_tz_label(offset_hours)
+              dt_local = dt_utc.astimezone(tz_local)
+              iso_utc = dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+              local_str = f"{dt_local:%Y-%m-%d %H:%M} ({tz_label})"
+              dual_str = f"{local_str} / {dt_utc:%Y-%m-%d %H:%M} UTC"
+              return iso_utc, local_str, dual_str
+
+
+          def parse_iso_dt(value: str | None) -> datetime.datetime | None:
+              if not value:
+                  return None
+              s = value.strip()
+              if s.endswith("Z"):
+                  s = s[:-1] + "+00:00"
+              try:
+                  dt = datetime.datetime.fromisoformat(s)
+              except ValueError:
+                  return None
+              if dt.tzinfo is None:
+                  dt = dt.replace(tzinfo=datetime.timezone.utc)
+              return dt
+
+
+          def iso_dt_equal(a: str | None, b: str | None) -> bool:
+              dt_a = parse_iso_dt(a)
+              dt_b = parse_iso_dt(b)
+              return dt_a is not None and dt_b is not None and dt_a == dt_b
+
+
+          def renormalize_prev_timestamps(prev_src: dict, tz_offset: float, fallback_utc: datetime.datetime) -> dict:
+              """Re-format all cached UTC timestamps in prev_src under current TIMEZONE_OFFSET."""
+              out = dict(prev_src)
+              ver_dt = parse_iso_dt(prev_src.get("version_updated_at_utc")) or fallback_utc
+              ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
+              out["version_updated_at_utc"] = ver_utc
+              out["version_updated_at_local"] = ver_local
+              out["version_updated_at_dual"] = ver_dual
+
+              chk_dt = parse_iso_dt(prev_src.get("last_checked_at_utc"))
+              if chk_dt is not None:
+                  c_utc, c_local, c_dual = format_dt_pair(chk_dt, tz_offset)
+                  out["last_checked_at_utc"] = c_utc
+                  out["last_checked_at_local"] = c_local
+                  out["last_checked_at_dual"] = c_dual
+
+              up_dt = parse_iso_dt(prev_src.get("upstream_commit_date_utc"))
+              if up_dt is not None:
+                  u_utc, u_local, _ = format_dt_pair(up_dt, tz_offset)
+                  out["upstream_commit_date_utc"] = u_utc
+                  out["upstream_commit_date_local"] = u_local
+              return out
+
+
+          def get_now_utc() -> datetime.datetime:
+              now_override = os.environ.get("NOW_UTC_OVERRIDE")
+              dt = parse_iso_dt(now_override) if now_override else datetime.datetime.now(datetime.timezone.utc)
+              assert dt is not None
+              return dt.astimezone(datetime.timezone.utc)
+
+
+          def floor_to_heartbeat_utc(
+              dt_utc: datetime.datetime,
+              heartbeat_minute: int,
+              heartbeat_hours_utc: list[int] | None = None,
+          ) -> datetime.datetime:
+              """Return the latest configured cron heartbeat <= dt_utc."""
+              hb_hours = set(heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True))
+              t = dt_utc.astimezone(datetime.timezone.utc)
+              base = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
+              if base > t:
+                  base -= datetime.timedelta(hours=1)
+              for _ in range(48):
+                  if base.hour in hb_hours:
+                      return base
+                  base -= datetime.timedelta(hours=1)
+              return base
+
+
+          def align_to_heartbeat_utc(
+              target_utc: datetime.datetime,
+              heartbeat_minute: int,
+              allow_early_grace: bool = False,
+              heartbeat_hours_utc: list[int] | None = None,
+          ) -> datetime.datetime:
+              """Return the first configured cron heartbeat >= target_utc (optionally allowing EARLY_GRACE_SECONDS)."""
+              hb_hours = set(heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True))
+              t = target_utc.astimezone(datetime.timezone.utc)
+              if allow_early_grace:
+                  t = t - datetime.timedelta(seconds=parse_early_grace_seconds(fallback_on_error=True))
+              candidate = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
+              if candidate < t:
+                  candidate += datetime.timedelta(hours=1)
+              for _ in range(48):
+                  if candidate.hour in hb_hours:
+                      return candidate
+                  candidate += datetime.timedelta(hours=1)
+              return candidate
+
+
+          def compute_backoff_retry_utc(
+              now_utc: datetime.datetime,
+              attempt_num: int,
+              backoff_hours: list[int],
+              heartbeat_minute: int,
+              heartbeat_hours_utc: list[int] | None = None,
+          ) -> tuple[datetime.datetime, int]:
+              """Compute next retry UTC aligned to actual cron heartbeat without cron-jitter backoff inflation."""
+              hb_hours = heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True)
+              idx = min(max(attempt_num - 1, 0), len(backoff_hours) - 1)
+              delay_h = backoff_hours[idx]
+              now_u = now_utc.astimezone(datetime.timezone.utc)
+
+              base_hb = floor_to_heartbeat_utc(now_u, heartbeat_minute, hb_hours)
+              jitter_min = (now_u - base_hb).total_seconds() / 60.0
+              if jitter_min <= 30.0:
+                  raw_target = base_hb + datetime.timedelta(hours=delay_h)
+                  aligned = align_to_heartbeat_utc(raw_target, heartbeat_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours)
+              else:
+                  aligned = align_to_heartbeat_utc(now_u + datetime.timedelta(hours=delay_h), heartbeat_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours)
+
+              min_allowed = now_u + datetime.timedelta(minutes=15)
+              if aligned < min_allowed:
+                  aligned = align_to_heartbeat_utc(min_allowed, heartbeat_minute, heartbeat_hours_utc=hb_hours)
+              return aligned, delay_h
+
+
+          class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+              """Strip auth/API headers whenever a 3xx redirect changes scheme or host (e.g. https->http or api->objects)."""
+
+              http_error_308 = urllib.request.HTTPRedirectHandler.http_error_301
+
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  eff_code = 301 if code == 308 else code
+                  new_req = super().redirect_request(req, fp, eff_code, msg, headers, newurl)
+                  if new_req is None:
+                      return None
+                  old_p = urllib.parse.urlsplit(req.full_url)
+                  new_p = urllib.parse.urlsplit(newurl)
+                  if (old_p.scheme.lower(), old_p.netloc.lower()) != (new_p.scheme.lower(), new_p.netloc.lower()):
+                      for h in list(new_req.headers.keys()):
+                          if h.lower() in ("authorization", "x-github-api-version", "cookie"):
+                              del new_req.headers[h]
+                      for h in list(new_req.unredirected_hdrs.keys()):
+                          if h.lower() in ("authorization", "x-github-api-version", "cookie"):
+                              del new_req.unredirected_hdrs[h]
+                  return new_req
+
+
+          _HTTP_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+          def api_request(
+              path_or_url: str,
+              token: str,
+              *,
+              method: str = "GET",
+              body: dict | None = None,
+              accept: str = "application/vnd.github+json",
+              timeout: int = 30,
+          ) -> tuple[int, bytes]:
+              url = path_or_url if path_or_url.startswith(("http://", "https://")) else f"{API_BASE}/{path_or_url.lstrip('/')}"
+              headers = {
+                  "Accept": accept,
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": f"clash-rules-mrs-workflow/{WORKFLOW_VERSION}",
+              }
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              data_bytes = None
+              if body is not None:
+                  data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                  headers["Content-Type"] = "application/json; charset=utf-8"
+
+              for attempt in range(1, 4):
+                  req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+                  try:
+                      with _HTTP_OPENER.open(req, timeout=timeout) as resp:
+                          return resp.status, resp.read()
+                  except urllib.error.HTTPError as exc:
+                      if exc.code == 404 and method == "GET":
+                          return 404, b""
+                      hdrs = exc.headers or {}
+                      is_rate_limit_403 = exc.code == 403 and (
+                          hdrs.get("Retry-After") is not None or hdrs.get("X-RateLimit-Remaining") == "0"
+                      )
+                      if (exc.code >= 500 or exc.code == 429 or is_rate_limit_403) and attempt < 3:
+                          retry_after = hdrs.get("Retry-After")
+                          rl_reset = hdrs.get("X-RateLimit-Reset")
+                          if retry_after and retry_after.isdigit():
+                              wait_s = int(retry_after)
+                          elif is_rate_limit_403 and rl_reset and rl_reset.isdigit():
+                              wait_s = max(1, int(rl_reset) - int(time.time()))
+                          else:
+                              wait_s = 3 * attempt
+                          time.sleep(max(1, min(wait_s, 30)))
+                          continue
+                      try:
+                          body_preview = exc.read().decode("utf-8", "ignore")[:300]
+                      except Exception:
+                          body_preview = ""
+                      raise RuntimeError(f"GitHub API {method} HTTP {exc.code} for {url}: {body_preview}") from exc
+                  except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+                      if attempt < 3:
+                          time.sleep(3 * attempt)
+                          continue
+                      raise RuntimeError(f"GitHub API {method} network/timeout error for {url}: {exc}") from exc
+              raise RuntimeError(f"Unreachable retry state for {url}")
+
+
+          def api_json(
+              path_or_url: str,
+              token: str,
+              *,
+              method: str = "GET",
+              body: dict | None = None,
+          ) -> tuple[int, Any]:
+              status, data = api_request(path_or_url, token, method=method, body=body, accept="application/vnd.github+json")
+              if status == 404 or not data:
+                  return status, None
+              try:
+                  return status, json.loads(data.decode("utf-8"))
+              except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                  preview = data[:200].decode("utf-8", "ignore")
+                  raise RuntimeError(f"GitHub API {method} invalid JSON (HTTP {status}) for {path_or_url}: {preview}") from exc
+
+
+          def list_release_assets(gh_repo: str, rel_data: dict | None, gh_token: str) -> list[dict]:
+              """Return full asset list for a release, paginating automatically only if inline assets >= 30."""
+              if not rel_data:
+                  return []
+              inline_assets = [a for a in as_list(rel_data.get("assets")) if isinstance(a, dict)]
+              rel_id = rel_data.get("id")
+              if len(inline_assets) < 30 or not rel_id:
+                  return inline_assets
+
+              all_assets: list[dict] = []
+              page = 1
+              while page <= 20:
+                  status, chunk = api_json(f"repos/{gh_repo}/releases/{rel_id}/assets?per_page=100&page={page}", gh_token)
+                  if status != 200 or not isinstance(chunk, list) or not chunk:
+                      break
+                  all_assets.extend(a for a in chunk if isinstance(a, dict))
+                  if len(chunk) < 100:
+                      break
+                  page += 1
+              return all_assets or inline_assets
+
+
+          _DEFAULT_BRANCH_CACHE: dict[str, str] = {}
+
+
+          def get_default_branch(gh_repo: str, gh_token: str) -> str:
+              cached = _DEFAULT_BRANCH_CACHE.get(gh_repo)
+              if cached:
+                  return cached
+              repo_status, repo_info = api_json(f"repos/{gh_repo}", gh_token)
+              if repo_status != 200 or not isinstance(repo_info, dict) or not repo_info.get("default_branch"):
+                  raise RuntimeError(f"Failed to query repo metadata/default_branch for {gh_repo}")
+              default_branch = str(repo_info["default_branch"])
+              _DEFAULT_BRANCH_CACHE[gh_repo] = default_branch
+              return default_branch
+
+
+          def assert_not_default_branch(gh_repo: str, gh_token: str, release_branch: str) -> str:
+              """Prevent catastrophic force-pushing an orphan commit onto the repository's default branch."""
+              default_branch = get_default_branch(gh_repo, gh_token)
+              if release_branch == default_branch:
+                  raise RuntimeError(
+                      f"Refusing to overwrite repository default branch '{default_branch}' with orphan branch content; "
+                      "please set RELEASE_BRANCH to a dedicated orphan branch (e.g. 'release')."
+                  )
+              return default_branch
+
+
+          def write_github_kv(env_var: str, values: dict[str, str]) -> None:
+              out_path = os.environ.get(env_var)
+              if not out_path:
+                  return
+              with pathlib.Path(out_path).open("a", encoding="utf-8") as fh:
+                  for k, v in values.items():
+                      safe_val = str(v).replace("\r", " ").replace("\n", " ")
+                      fh.write(f"{k}={safe_val}\n")
+
+
+          def write_github_output(values: dict[str, str]) -> None:
+              write_github_kv("GITHUB_OUTPUT", values)
+
+
+          def write_github_env(values: dict[str, str]) -> None:
+              write_github_kv("GITHUB_ENV", values)
+
+
+          def run_retry(
+              cmd: list[str],
+              max_attempts: int = 3,
+              base_delay_sec: int = 5,
+              timeout_sec: int = 180,
+              env: dict[str, str] | None = None,
+              pre_attempt: Any = None,
+          ) -> None:
+              safe_cmd_str = redact_secrets(" ".join(cmd))
+              for attempt in range(1, max_attempts + 1):
+                  if pre_attempt is not None:
+                      pre_attempt()
+                  try:
+                      res = subprocess.run(cmd, timeout=timeout_sec, env=env)
+                      if res.returncode == 0:
+                          return
+                      err_msg = f"exit code {res.returncode}"
+                  except subprocess.TimeoutExpired:
+                      err_msg = f"timed out after {timeout_sec}s"
+                  if attempt == max_attempts:
+                      raise RuntimeError(f"Command failed after {max_attempts} attempts ({err_msg}): {safe_cmd_str}")
+                  wait_s = base_delay_sec * (2 ** (attempt - 1))
+                  print(f"Attempt {attempt} failed ({err_msg}), retrying in {wait_s}s...")
+                  time.sleep(wait_s)
+
+
+          def load_json(path: pathlib.Path, default: Any = None) -> Any:
+              if not path.exists():
+                  return default
+              return json.loads(path.read_text(encoding="utf-8"))
+
+
+          def save_json(path: pathlib.Path, data: Any) -> None:
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+          # ==============================================================================
+          # Stage 1: Parameterized Schedule Gatekeeper (Weekly / Daily / Monthly + Backoff)
+          # ==============================================================================
+          def parse_schedule_freq(raw: str | None = None) -> str:
+              val = (os.environ.get("SCHEDULE_FREQ", "daily") if raw is None else raw).strip().lower() or "weekly"
+              if val not in SCHEDULE_FREQS:
+                  raise ValueError(f"Invalid SCHEDULE_FREQ '{val}', expected one of: weekly, daily, monthly")
+              return val
+
+
+          def parse_schedule_weekdays(raw: str | None = None) -> list[int]:
+              val = (os.environ.get("SCHEDULE_WEEKDAYS", "sun") if raw is None else raw).strip() or "sun"
+              days: set[int] = set()
+              for part in re.split(r"[\s,;]+", val):
+                  tok = part.strip().lower()
+                  if not tok:
+                      continue
+                  if tok not in WEEKDAY_MAP:
+                      raise ValueError(
+                          f"Invalid SCHEDULE_WEEKDAYS item '{part}', expected mon/tue/wed/thu/fri/sat/sun or 1..7"
+                      )
+                  days.add(WEEKDAY_MAP[tok])
+              if not days:
+                  raise ValueError("SCHEDULE_WEEKDAYS cannot be empty when SCHEDULE_FREQ='weekly'")
+              return sorted(days)
+
+
+          def parse_schedule_monthdays(raw: str | None = None) -> list[int]:
+              val = (os.environ.get("SCHEDULE_MONTHDAYS", "1") if raw is None else raw).strip() or "1"
+              days: set[int] = set()
+              for part in re.split(r"[\s,;]+", val):
+                  tok = part.strip()
+                  if not tok:
+                      continue
+                  try:
+                      d = int(tok)
+                  except ValueError as exc:
+                      raise ValueError(f"Invalid SCHEDULE_MONTHDAYS item '{part}', expected integer 1..31") from exc
+                  if not (1 <= d <= 31):
+                      raise ValueError(f"SCHEDULE_MONTHDAYS values must be in 1..31, got: {d}")
+                  days.add(d)
+              if not days:
+                  raise ValueError("SCHEDULE_MONTHDAYS cannot be empty when SCHEDULE_FREQ='monthly'")
+              return sorted(days)
+
+
+          def parse_start_time(value: str) -> tuple[int, int]:
+              m = TIME_RE.fullmatch(value.strip())
+              if not m:
+                  raise ValueError(f"Invalid START_TIME '{value}', expected HH:MM (e.g. 10:00 or 07:00)")
+              hour, minute = int(m.group(1)), int(m.group(2))
+              if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                  raise ValueError(f"START_TIME out of range: '{value}'")
+              return hour, minute
+
+
+          def parse_interval_hours(value: str) -> float:
+              try:
+                  hours = float(value.strip())
+              except ValueError as exc:
+                  raise ValueError(f"Invalid CHECK_INTERVAL_HOURS '{value}'") from exc
+              if not (1.0 <= hours <= 720.0):
+                  raise ValueError(f"CHECK_INTERVAL_HOURS must be in [1, 720], got: {hours}")
+              return hours
+
+
+          def format_schedule_summary_label(
+              freq: str,
+              start_time_norm: str,
+              tz_label: str,
+              *,
+              interval_display: str = "24",
+              weekdays: list[int] | None = None,
+              monthdays: list[int] | None = None,
+          ) -> str:
+              if freq == "weekly":
+                  wd_str = " / ".join(WEEKDAY_CN[d] for d in (weekdays or [6]))
+                  return f"每周（{wd_str}）{start_time_norm} ({tz_label})"
+              if freq == "monthly":
+                  md_str = " / ".join(f"{d}日" for d in (monthdays or [1]))
+                  return f"每月（{md_str}）{start_time_norm} ({tz_label})"
+              if interval_display == "24":
+                  return f"每天 {start_time_norm} ({tz_label})"
+              return f"每 {interval_display} 小时，起始 {start_time_norm} ({tz_label})"
+
+
+          def compute_slots(
+              now_utc: datetime.datetime,
+              interval_hours: float,
+              start_hour: int,
+              start_minute: int,
+              tz_offset: float,
+              grace_seconds: int | None = None,
+              *,
+              freq: str = "daily",
+              weekdays: list[int] | None = None,
+              monthdays: list[int] | None = None,
+          ) -> tuple[datetime.datetime, datetime.datetime]:
+              eff_grace = parse_early_grace_seconds(fallback_on_error=True) if grace_seconds is None else grace_seconds
+              tz_local = tz_from_offset(tz_offset)
+              now_local = (now_utc + datetime.timedelta(seconds=eff_grace)).astimezone(tz_local)
+
+              if freq == "weekly":
+                  wd_set = set(weekdays or [6])
+                  base_date = now_local.date()
+                  candidates = []
+                  for delta in range(-7, 8):
+                      d = base_date + datetime.timedelta(days=delta)
+                      if d.weekday() in wd_set:
+                          candidates.append(datetime.datetime(d.year, d.month, d.day, start_hour, start_minute, 0, tzinfo=tz_local))
+                  candidates.sort()
+                  past = [c for c in candidates if c <= now_local]
+                  future = [c for c in candidates if c > now_local]
+                  return past[-1], future[0]
+
+              if freq == "monthly":
+                  md_list = monthdays or [1]
+                  y, m = now_local.year, now_local.month
+                  ym_list = [
+                      (y - 1, 12) if m == 1 else (y, m - 1),
+                      (y, m),
+                      (y + 1, 1) if m == 12 else (y, m + 1),
+                  ]
+                  cand_set: set[datetime.datetime] = set()
+                  for cy, cm in ym_list:
+                      last_day = calendar.monthrange(cy, cm)[1]
+                      for d in md_list:
+                          eff_d = min(d, last_day)
+                          cand_set.add(datetime.datetime(cy, cm, eff_d, start_hour, start_minute, 0, tzinfo=tz_local))
+                  candidates = sorted(cand_set)
+                  past = [c for c in candidates if c <= now_local]
+                  future = [c for c in candidates if c > now_local]
+                  return past[-1], future[0]
+
+              interval_sec = interval_hours * 3600.0
+              anchor_local = datetime.datetime(2026, 1, 1, start_hour, start_minute, 0, tzinfo=tz_local)
+              elapsed_sec = (now_local - anchor_local).total_seconds()
+              slot_index = math.floor(elapsed_sec / interval_sec)
+              current_slot = anchor_local + datetime.timedelta(seconds=slot_index * interval_sec)
+              next_slot = anchor_local + datetime.timedelta(seconds=(slot_index + 1) * interval_sec)
+              return current_slot, next_slot
+
+
+          def describe_event(event_name: str) -> str:
+              if event_name == "schedule":
+                  return "定时计划触发"
+              if event_name == "workflow_dispatch":
+                  return "外部/手动触发"
+              if event_name == "push":
+                  return "数据清单变更触发 (push)"
+              return f"事件 `{event_name}` 触发"
+
+
+          def cmd_schedule() -> None:
+              gh_token = os.environ["GH_TOKEN"]
+              gh_repo = os.environ["GH_REPO"]
+              event_name = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
+              release_branch = validate_release_branch(os.environ.get("RELEASE_BRANCH", "release"))
+
+              freq = parse_schedule_freq()
+              weekdays = parse_schedule_weekdays() if freq == "weekly" else []
+              monthdays = parse_schedule_monthdays() if freq == "monthly" else []
+              hb_minute = parse_heartbeat_minute()
+              hb_hours_utc = parse_heartbeat_hours_utc()
+              early_grace_sec = parse_early_grace_seconds()
+              interval_hours = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
+              start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", DEFAULT_START_TIME))
+              start_time_norm = f"{start_hour:02d}:{start_minute:02d}"
+              tz_offset = parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
+              tz_label = format_tz_label(tz_offset)
+              max_retries = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
+              backoff_hours = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "4,4,8"))
+
+              now_utc = get_now_utc()
+              current_slot, next_slot = compute_slots(
+                  now_utc,
+                  interval_hours,
+                  start_hour,
+                  start_minute,
+                  tz_offset,
+                  grace_seconds=early_grace_sec,
+                  freq=freq,
+                  weekdays=weekdays,
+                  monthdays=monthdays,
+              )
+              next_trigger_utc = align_to_heartbeat_utc(
+                  next_slot, hb_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours_utc
+              )
+              _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
+              now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
+
+              status, raw_state = api_request(
+                  f"repos/{gh_repo}/contents/state.json?ref={url_quote(release_branch)}",
+                  gh_token,
+                  accept="application/vnd.github.raw+json",
+              )
+              prev_state: dict = {}
+              if status == 200 and raw_state:
+                  try:
+                      parsed_st = json.loads(raw_state.decode("utf-8"))
+                      if isinstance(parsed_st, dict):
+                          prev_state = parsed_st
+                      else:
+                          print("WARN: Remote state.json root is not a JSON object; treating as initial run.")
+                  except (UnicodeDecodeError, json.JSONDecodeError):
+                      print("WARN: Remote state.json is malformed; treating as initial run.")
+
+              prev_sched = as_dict(prev_state.get("schedule"))
+              prev_slot_iso = prev_sched.get("last_checked_slot") if isinstance(prev_sched.get("last_checked_slot"), str) else None
+              prev_slot_dt = parse_iso_dt(prev_slot_iso)
+              prev_retry = as_dict(prev_sched.get("retry"))
+              retry_slot_dt = parse_iso_dt(prev_retry.get("slot"))
+              retry_same_slot = retry_slot_dt is not None and retry_slot_dt == current_slot
+
+              slot_is_due = (prev_slot_dt is None) or (current_slot > prev_slot_dt)
+              retry_attempt_active = False
+              target_source_ids: list[str] = []  # empty means check ALL sources
+
+              auto_run_schedule = parse_bool_env("AUTO_RUN_ON_SCHEDULE", True)
+              auto_compile_push = parse_bool_env("AUTO_COMPILE_ON_PUSH", True)
+              push_scoped_pref = parse_bool_env("PUSH_SCOPED_DATA_ONLY", True)
+
+              if event_name == "schedule":
+                  if not auto_run_schedule:
+                      should_run = False
+                      reason = "定时自动编译开关已关闭（AUTO_RUN_ON_SCHEDULE=false），跳过本次心跳"
+                  elif prev_slot_dt is None or current_slot > prev_slot_dt:
+                      if retry_same_slot:
+                          attempts = safe_int(prev_retry.get("attempts"), default=0, min_val=0)
+                          next_retry_dt = parse_iso_dt(prev_retry.get("next_retry_at_utc"))
+                          clamped_next = bool(prev_retry.get("clamped_to_next_slot"))
+                          reached_cap = (max_retries == 0) or (attempts > max_retries)
+                          if clamped_next:
+                              should_run = False
+                              reason = (
+                                  f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 失败退避已覆盖至下一计划周期，"
+                                  f"等待下次计划触发 {next_trigger_local}"
+                              )
+                          elif reached_cap:
+                              should_run = False
+                              if max_retries == 0:
+                                  reason = (
+                                      f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已关闭周期内自动重试"
+                                      f"（MAX_RETRIES_PER_SLOT=0），等待下次计划触发 {next_trigger_local}"
+                                  )
+                              else:
+                                  reason = (
+                                      f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已达自动重试上限"
+                                      f"（{min(attempts, max_retries)}/{max_retries}），等待下次计划触发 {next_trigger_local}"
+                                  )
+                          elif next_retry_dt is not None and (now_utc + datetime.timedelta(seconds=early_grace_sec)) < next_retry_dt:
+                              _, nr_local, _ = format_dt_pair(next_retry_dt, tz_offset)
+                              should_run = False
+                              reason = (
+                                  f"当前槽位处于失败重试退避期（已失败 {attempts} 次），"
+                                  f"下次自动重试时间为 {nr_local}"
+                              )
+                          else:
+                              should_run = True
+                              retry_attempt_active = True
+                              failed_srcs = as_list(prev_retry.get("failed_sources"))
+                              if failed_srcs:
+                                  target_source_ids = [str(x) for x in failed_srcs if isinstance(x, str) and x.strip()]
+                              scope_str = f"（仅重试失败来源：{', '.join(target_source_ids)}）" if target_source_ids else ""
+                              disp_attempt = max(attempts, 1)
+                              reason = (
+                                  f"执行槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 第 {disp_attempt}/{max_retries} 次自动重试"
+                                  f"{scope_str}"
+                              )
+                      elif prev_slot_dt is None:
+                          should_run = True
+                          reason = "首次运行（尚无历史检查记录），立即执行检查"
+                      else:
+                          should_run = True
+                          reason = f"已到达计划检查槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label})"
+                  else:
+                      should_run = False
+                      reason = (
+                          f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已检查过，"
+                          f"下次计划触发时间为 {next_trigger_local}"
+                      )
+              elif event_name == "push":
+                  if not auto_compile_push:
+                      should_run = False
+                      reason = "Push 自动编译开关已关闭（AUTO_COMPILE_ON_PUSH=false），跳过本次数据变更触发"
+                  else:
+                      should_run = True
+                      has_prev_sources = bool(as_dict(prev_state.get("sources")))
+                      if push_scoped_pref and has_prev_sources:
+                          reason = "数据清单变更触发 (push)，进入极速增量模式（仅检查 data/ CSV 清单，不干扰定时槽位）"
+                      elif not push_scoped_pref:
+                          reason = "数据清单变更触发 (push)，按 PUSH_SCOPED_DATA_ONLY=false 执行全量上游检查"
+                      else:
+                          reason = "数据清单变更触发 (push)，首次运行执行全量初始化检查"
+              else:
+                  should_run = True
+                  reason = f"{describe_event(event_name)}，立即执行全量上游检查"
+
+              effective_slot = current_slot
+              if prev_slot_dt is not None and prev_slot_dt > current_slot:
+                  effective_slot = prev_slot_dt
+
+              interval_display = str(int(interval_hours)) if interval_hours.is_integer() else f"{interval_hours:g}"
+              schedule_label = format_schedule_summary_label(
+                  freq,
+                  start_time_norm,
+                  tz_label,
+                  interval_display=interval_display,
+                  weekdays=weekdays,
+                  monthdays=monthdays,
+              )
+              push_data_only = (event_name == "push") and auto_compile_push and push_scoped_pref and bool(as_dict(prev_state.get("sources")))
+              schedule_ctx = {
+                  "workflow_version": WORKFLOW_VERSION,
+                  "should_run": should_run,
+                  "slot_is_due": slot_is_due,
+                  "push_data_only": push_data_only,
+                  "retry_attempt_active": retry_attempt_active,
+                  "prev_retry_attempts": safe_int(prev_retry.get("attempts"), default=0, min_val=0) if retry_same_slot else 0,
+                  "target_source_ids": target_source_ids,
+                  "max_retries": max_retries,
+                  "backoff_hours": backoff_hours,
+                  "heartbeat_minute": hb_minute,
+                  "heartbeat_hours_utc": hb_hours_utc,
+                  "schedule_freq": freq,
+                  "schedule_weekdays": weekdays,
+                  "schedule_monthdays": monthdays,
+                  "schedule_label": schedule_label,
+                  "reason": reason,
+                  "event_name": event_name,
+                  "event_label": describe_event(event_name),
+                  "interval_hours": interval_hours,
+                  "interval_display": interval_display,
+                  "start_time": start_time_norm,
+                  "timezone_offset": tz_offset,
+                  "timezone_label": tz_label,
+                  "now_utc": now_iso_utc,
+                  "now_local": now_local_str,
+                  "now_dual": now_dual_str,
+                  "current_slot_iso": current_slot.isoformat(),
+                  "current_slot_local": f"{current_slot:%Y-%m-%d %H:%M} ({tz_label})",
+                  "effective_slot_iso": effective_slot.isoformat(),
+                  "prev_slot_iso": prev_slot_iso,
+                  "next_slot_iso": next_slot.isoformat(),
+                  "next_slot_local": f"{next_slot:%Y-%m-%d %H:%M} ({tz_label})",
+                  "next_trigger_utc": next_trigger_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "next_trigger_local": next_trigger_local,
+                  "next_trigger_dual": next_trigger_dual,
+              }
+
+              save_json(WORK_DIR / "prev_state.json", prev_state)
+              save_json(WORK_DIR / "schedule_ctx.json", schedule_ctx)
+
+              print(f"Workflow ver:    {WORKFLOW_VERSION}")
+              print(f"Schedule plan:   {schedule_label}, hb_utc={hb_hours_utc} :{hb_minute:02d}, max_retries={max_retries}, backoff={backoff_hours}h")
+              print(f"Current time:    {now_dual_str}")
+              print(f"Current slot:    {schedule_ctx['current_slot_local']} | Next trigger: {next_trigger_local}")
+              print(f"Last slot:       {prev_slot_iso or 'none'}")
+              print(f"Decision:        should_run={should_run} ({reason})")
+
+              write_github_output({
+                  "should_run": "true" if should_run else "false",
+                  "reason": reason,
+                  "next_slot_local": next_trigger_local,
+                  "timezone_label": tz_label,
+                  "start_time_norm": start_time_norm,
+                  "interval_display": interval_display,
+                  "schedule_label": schedule_label,
+                  "workflow_version": WORKFLOW_VERSION,
+              })
+
+
+          # ==============================================================================
+          # Custom Web Domain Bundles Scraper & Parser
+          # ==============================================================================
+          class _HtmlLinksExtractor(html.parser.HTMLParser):
+              """Extract <a href> URLs from HTML with void-tag & ARIA-role safe tag-stack depth tracking."""
+
+              SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "svg"})
+              CHROME_TAGS = frozenset({"header", "nav", "footer", "aside"})
+              VOID_TAGS = frozenset({
+                  "area", "base", "br", "col", "embed", "hr", "img", "input",
+                  "link", "meta", "param", "source", "track", "wbr",
+              })
+
+              def __init__(self) -> None:
+                  super().__init__(convert_charrefs=True)
+                  self._skip_depth = 0
+                  self._chrome_depth = 0
+                  self._main_depth = 0
+                  self._tag_stack: list[tuple[str, int, int, int]] = []
+                  self.has_main = False
+                  self.main_hrefs: list[str] = []
+                  self.body_hrefs: list[str] = []
+                  self.all_hrefs: list[str] = []
+
+              def _record_start(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
+                  t = tag.lower()
+                  is_void = self_closing or (t in self.VOID_TAGS)
+                  added_skip = 1 if t in self.SKIP_TAGS else 0
+                  if added_skip:
+                      if not is_void:
+                          self._skip_depth += 1
+                          self._tag_stack.append((t, 1, 0, 0))
+                      return
+                  if self._skip_depth > 0:
+                      if not is_void:
+                          self._tag_stack.append((t, 0, 0, 0))
+                      return
+                  attr_map = {k.lower(): (v or "") for k, v in attrs}
+                  role = attr_map.get("role", "").strip().lower()
+                  added_chrome = 1 if (t in self.CHROME_TAGS or role in ("navigation", "banner", "contentinfo")) else 0
+                  added_main = 1 if (t in ("main", "article") or role == "main") else 0
+                  if added_main:
+                      self.has_main = True
+                  if not is_void:
+                      self._chrome_depth += added_chrome
+                      self._main_depth += added_main
+                      self._tag_stack.append((t, 0, added_chrome, added_main))
+                  if t == "a":
+                      href = attr_map.get("href", "").strip()
+                      if href and not href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                          self.all_hrefs.append(href)
+                          if self._chrome_depth == 0:
+                              self.body_hrefs.append(href)
+                              if self._main_depth > 0:
+                                  self.main_hrefs.append(href)
+
+              def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                  self._record_start(tag, attrs, self_closing=False)
+
+              def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                  self._record_start(tag, attrs, self_closing=True)
+
+              def handle_endtag(self, tag: str) -> None:
+                  t = tag.lower()
+                  if t in self.VOID_TAGS:
+                      return
+                  match_idx = -1
+                  for idx in range(len(self._tag_stack) - 1, -1, -1):
+                      if self._tag_stack[idx][0] == t:
+                          match_idx = idx
+                          break
+                  if match_idx < 0:
