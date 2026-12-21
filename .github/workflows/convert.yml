@@ -1,5 +1,5 @@
 # ==============================================================================
-# Convert Loyalsoldier, HaGeZi & Data CSV Rules to MRS/YAML/LIST — Version: v40.1
+# Convert Loyalsoldier, HaGeZi & Data CSV Rules to MRS/YAML/LIST — Version: v40.3
 # ==============================================================================
 # 核心架构：单文件模块化工作流（零 checkout）
 #   - 4 大 GitHub 上游仓库：Loyalsoldier×3 + HaGeZi DNS Blocklists
@@ -9,11 +9,11 @@
 #   - 发布双通道：独立 GitHub Releases + release 孤儿分支（Raw / jsDelivr CDN）
 # ==============================================================================
 name: Convert Rules (MRS / YAML / LIST)
-run-name: "Convert Rules (MRS/YAML/LIST) [v40.1] · ${{ github.event_name }}"
+run-name: "Convert Rules (MRS/YAML/LIST) [v40.3] · ${{ github.event_name }}"
 
 # ==============================================================================
 # ╔════════════════════════════════════════════════════════════════════════════╗
-# ║                    参数控制中心 (Control Center · v40.1)                   ║
+# ║                    参数控制中心 (Control Center · v40.3)                   ║
 # ╚════════════════════════════════════════════════════════════════════════════╝
 # 【零基础使用说明】
 #   1. 所有适合人工调整的开关与参数均已集中在本区域，按使用频率分为 7 个模块，无需翻找下方代码。
@@ -249,7 +249,7 @@ env:
   # ════════════════════════════════════════════════════════════════════════════
   # 模块 7：发布目标、并发性能、重试退避与 CDN 进阶参数
   # ════════════════════════════════════════════════════════════════════════════
-  WORKFLOW_VERSION: 'v40.1'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页与 state.json）
+  WORKFLOW_VERSION: 'v40.3'                                              # 显式工作流版本号（同步展示于日志、摘要、发布页与 state.json）
   RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'release' }}              # 孤儿分支名称（用于 Raw / CDN 线路，严禁与默认分支 main 同名）
   DEFAULT_MIHOMO_VERSION: ${{ vars.MIHOMO_VERSION || 'latest' }}       # 默认 Mihomo 内核版本：latest（追踪最新）或指定标签如 v1.19.10
   MAX_RETRIES_PER_SLOT: ${{ vars.MAX_RETRIES_PER_SLOT || '3' }}        # 单周期最大自动重试次数（0~10，默认 3；填 0 关闭周期内重试）
@@ -262,11 +262,11 @@ env:
   LKG_MAX_DOMAINS: ${{ vars.LKG_MAX_DOMAINS || '2000' }}               # fallback_custom 历史健康快照上限条数（0~5000，默认 2000）
   # 发布页表格呈现模式：full（默认推荐，全部来源整齐划一展示完整 MRS/YAML/LIST Release · Raw · CDN 三线路）| auto_compact（超 8.8KB 时仅精简 Release 列表页以防总览折叠）
   RELEASE_NOTES_TABLE_MODE: ${{ vars.RELEASE_NOTES_TABLE_MODE || 'full' }} # 发布页表格模式：full（默认全三线路统一）| auto_compact
-  # 发布页顶部发布时间（@github-actions 发布于 X 前 / published_at）刷新策略：
-  #   - on_compile（默认推荐）：每次该来源发生编译或资产更新后（无论手动、外部脚本、Push 还是定时触发），自动通过 draft 切换刷新 published_at 为最新时间；未变更跳过编译的源保持真实上次更新日期
-  #   - always              ：每次检查运行均刷新所有参与检查的正常来源 published_at（即使上游无变更）
-  #   - off                 ：关闭刷新（保持 GitHub 首次创建 Release 的固定时间）
-  RELEASE_TIME_REFRESH_MODE: ${{ vars.RELEASE_TIME_REFRESH_MODE || 'on_compile' }} # 发布时间刷新：on_compile（默认）| always | off
+  # 发布页蓝绿原子重建策略（真正刷新 GitHub 顶部 `@github-actions 发布于 刚刚` 时间戳）：
+  #   - on_update（默认推荐）：每次该来源产物更新、资产修复或手动 force_rebuild 时，采用「草稿预上传 -> 校验齐备 -> 亚秒删旧发新」原子重建发布页（不改 Tag 与 URL，彻底解决“发布于几周前”）；上游无变更时跳过重编，仅更新正文检查时间
+  #   - on_compile          ：只要发生编译（即便产物 SHA256 与旧版一致）也执行蓝绿原子重建
+  #   - inplace             ：经典原地覆盖模式（--clobber 覆盖资产 + 编辑正文，零切换窗口，保留首次建页日期）
+  RELEASE_REBUILD_MODE: ${{ vars.RELEASE_REBUILD_MODE || 'on_update' }} # 发布页重建：on_update（默认）| on_compile | inplace
 
 on:
   push:
@@ -287,14 +287,18 @@ on:
     - cron: "23 3,7,11,15,19,23 * * *"
   workflow_dispatch:
     inputs:
+      force_rebuild:
+        description: "强制重新下载、编译并蓝绿重建发布页（忽略上游无变更跳过，立即更新文件与顶部发布时间）"
+        type: boolean
+        default: false
+      target_sources:
+        description: "仅处理指定来源（逗号分隔如 clash-rules,spy；留空或 all 表示全部启用来源）"
+        type: string
+        default: ""
       mihomo_version:
         description: "临时指定 mihomo 版本标签（留空则沿用环境变量/默认 latest，如 v1.19.10）"
         type: string
         default: ""
-      refresh_release_time:
-        description: "手动强制刷新全部发布页的发布时间（即使上游无变更，用于一键更新旧的“几周前”时间）"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -707,1310 +711,1137 @@ jobs:
           ]
           SOURCES_JSON_EOF
 
-      - name: 2. Init modular pipeline engine (v40.1)
+      - name: 2. Init & verify modular pipeline engine (v40.3)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_WF_REF: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
-          cat <<'ENGINE_PY_EOF' > work/engine.py
-          """Self-contained modular pipeline engine for Loyalsoldier, HaGeZi, data/ CSV & custom web-domain bundles (v40.1).
-
-          Subcommands:
-            schedule        - Parameterized interval + start_time gatekeeper with early-trigger grace,
-                              jitter-proof retry backoff & max-retry cap, and per-source retry targeting
-            upstream        - Fault-isolated check of upstream commits, .txt blob SHAs, Release checksums,
-                              and orphan branch exact file-set + checksum integrity
-            mihomo          - Resolve & download mihomo binary with strict semver asset matching
-            convert         - Fault-isolated parallel download (commit-SHA pinned to bypass raw CDN cache),
-                              preprocess (incl. fullwidth dot IDN normalization), mihomo convert & verify
-            render          - Merge per-source state, compute backoff retry schedules for any failed source,
-                              and render Release Notes + orphan branch README
-            publish         - Idempotent & transactional sync of Releases + zero-clone Git Data API / orphan push
-                              using env-isolated Git credentials (zero secrets in CLI args or error strings)
-            report-failure  - Global fallback on catastrophic errors (respects already-completed sources during
-                              targeted retries, handles orphan-branch-only failures, redacts all secrets)
-            verify          - Final gate: exits non-zero if any source failed so GitHub Actions alerts the owner
-          """
-
-          from __future__ import annotations
-
+          python3 - <<'ENGINE_BOOTSTRAP_EOF'
           import base64
-          import calendar
-          import csv
-          import concurrent.futures
-          import datetime
           import gzip
           import hashlib
-          import html.parser
-          import http.client
-          import io
-          import ipaddress
           import json
-          import math
           import os
           import pathlib
-          import re
-          import shutil
-          import stat
-          import subprocess
+          import py_compile
           import sys
-          import threading
-          import time
           import urllib.error
           import urllib.parse
           import urllib.request
-          from typing import Any
 
-          WORK_DIR = pathlib.Path("work")
-          RAW_DIR = WORK_DIR / "raw"
-          CLEAN_DIR = WORK_DIR / "clean"
-          OUT_DIR = WORK_DIR / "out"
-          SOURCES_FILE = WORK_DIR / "sources.json"
-          ERROR_FILE = WORK_DIR / "error_info.json"
-          PUBLISHED_TAGS_FILE = WORK_DIR / "published_tags.json"
-          PUBLISH_PHASE_FILE = WORK_DIR / "publish_phase.json"
-
-          DEFAULT_WORKFLOW_VERSION = "v40.1"
-          BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          DEFAULT_LKG_MAX_DOMAINS = 2000
-          DEFAULT_EARLY_GRACE_SECONDS = 120
-          DEFAULT_START_TIME = "07:00"
-          DEFAULT_HEARTBEAT_MINUTE = "23"
-          DEFAULT_HEARTBEAT_HOURS_UTC = "3,7,11,15,19,23"
-          SCHEDULE_FREQS = frozenset({"daily", "weekly", "monthly"})
-          WEEKDAY_MAP = {
-              "mon": 0, "monday": 0, "1": 0,
-              "tue": 1, "tues": 1, "tuesday": 1, "2": 1,
-              "wed": 2, "wednesday": 2, "3": 2,
-              "thu": 3, "thur": 3, "thurs": 3, "thursday": 3, "4": 3,
-              "fri": 4, "friday": 4, "5": 4,
-              "sat": 5, "saturday": 5, "6": 5,
-              "sun": 6, "sunday": 6, "7": 6, "0": 6,
-          }
-          WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-          DOMAIN_DEDUP_MODES = frozenset({"smart", "strict", "exact_only", "off"})
-          JSDELIVR_MAX_FILE_BYTES = 20 * 1024 * 1024  # jsDelivr GitHub single-file limit (20 MB)
-          HAGEZI_SOURCE_ID = "hagezi-dns-blocklists"
-          HAGEZI_PRESET_RECOMMENDED = ("multi", "tif.mini", "tif.medium", "tif")
-          HAGEZI_VARIANT_ALIASES = {
-              "normal": "multi",
-              "multi-normal": "multi",
-              "multi.normal": "multi",
-              "pro-mini": "pro.mini",
-              "pro_mini": "pro.mini",
-              "pro-plus": "pro.plus",
-              "pro_plus": "pro.plus",
-              "pro++": "pro.plus",
-              "pro-plus-mini": "pro.plus.mini",
-              "pro_plus_mini": "pro.plus.mini",
-              "pro++mini": "pro.plus.mini",
-              "ultimate-mini": "ultimate.mini",
-              "ultimate_mini": "ultimate.mini",
-              "tif-full": "tif",
-              "tif.full": "tif",
-              "tif-medium": "tif.medium",
-              "tif_medium": "tif.medium",
-              "tif-mini": "tif.mini",
-              "tif_mini": "tif.mini",
-              "tif.ips": "tif-ips",
-              "tif_ips": "tif-ips",
-              "tif-ip": "tif-ips",
-          }
-          DEFAULT_DATA_CSV_ROOT = "data"
-          DEFAULT_DATA_CSV_FILENAME = "list.csv"
-          DEFAULT_DATA_CSV_MAX_GROUPS = 30
-          HAGEZI_SENTINEL_RE = re.compile(r"^h4g3z1-[a-z0-9._-]+\.web\.app$")
-          CSV_HEADER_DOMAIN_KEYS = frozenset({"domain", "domains", "host", "hostname", "url", "website", "rule", "网址", "域名"})
-          CSV_HEADER_GROUP_KEYS = frozenset({"grade", "type", "class", "category", "group", "tag", "label", "level", "类型", "分类", "等级", "分组"})
-          GROUP_TOKEN_SAFE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-          CANONICAL_OUTPUT_FORMATS = ("MRS", "YAML", "LIST")
-          OUTPUT_FORMAT_ALIASES = {
-              "mrs": "MRS",
-              "yaml": "YAML",
-              "yml": "YAML",
-              "list": "LIST",
-          }
-          DEFAULT_DOWNLOAD_CONCURRENCY = 6
-          DEFAULT_CONVERT_CONCURRENCY = 4
-          DEFAULT_HTTP_TIMEOUT_SEC = 90
-          RELEASE_NOTES_PREVIEW_SAFE_CHARS = 8800  # GitHub /releases list view truncates raw Markdown around ~9,500 chars
-          TITLE_FMT_SUFFIX_RE = re.compile(r"\s*\((?:(?:MRS|YAML|LIST)(?:\s*/\s*(?:MRS|YAML|LIST))*)\)\s*$", re.IGNORECASE)
-          RELEASE_NOTES_TABLE_MODES = frozenset({"full", "auto_compact"})
-          RELEASE_TIME_REFRESH_MODES = frozenset({"on_compile", "always", "off"})
-          LEGACY_BUNDLE_OUT_RE = re.compile(r"^(.+)_(MRS|YAML|LIST)$", re.IGNORECASE)
-
-          WORKFLOW_VERSION = os.environ.get("WORKFLOW_VERSION", DEFAULT_WORKFLOW_VERSION).strip() or DEFAULT_WORKFLOW_VERSION
-          API_BASE = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-
-          FAILURE_BANNER_START = "<!-- MRS-FAILURE-BANNER-START -->"
-          FAILURE_BANNER_END = "<!-- MRS-FAILURE-BANNER-END -->"
-          FAILURE_BANNER_RE = re.compile(
-              rf"{re.escape(FAILURE_BANNER_START)}.*?{re.escape(FAILURE_BANNER_END)}\s*",
-              re.DOTALL,
+          EXPECTED_ENGINE_SHA256 = "664ca1fda6828793c99d56a450aa841f1e8da5c8c9f97c6b38ade32a18499209"
+          EOF_SENTINEL = "# [EOF-SENTINEL:convert-mrs:v40.3]"
+          REQUIRED_STEP_MARKERS = (
+              "- name: 3. Schedule gatekeeper",
+              "- name: 8. Sync independent GitHub Releases",
+              "- name: 11. Write workflow summary",
           )
 
-          TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
-          VERSION_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-          MIHOMO_ASSET_PATTERNS = (
-              re.compile(r"^mihomo-linux-amd64-compatible-v\d+\.\d+.*\.gz$"),
-              re.compile(r"^mihomo-linux-amd64-v1-v\d+\.\d+.*\.gz$"),
-              re.compile(r"^mihomo-linux-amd64-v\d+\.\d+.*\.gz$"),
-              re.compile(r"^mihomo-linux-amd64-v2-v\d+\.\d+.*\.gz$"),
-              re.compile(r"^mihomo-linux-amd64-v3-v\d+\.\d+.*\.gz$"),
-          )
-          LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
-          ASCII_DOMAIN_RE = re.compile(
-              r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$"
-          )
-          VALID_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$")
-          CLASH_ITEM_RE = re.compile(r"^\s*-\s+(.*)$")
-          BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
-          ROOT_ALLOWED_FILES = frozenset({"README.md", "state.json", "checksums.sha256"})
-          ARTIFACT_SUFFIXES = (".mrs", ".yaml", ".list")
-          DDNS_MIN_OFFICIAL_DOMAINS = 20
-          BRACKET_IP_RE = re.compile(r"^\[([^\]]+)\](?::\d+)?$")
-          AUTH_HEADER_RE = re.compile(r"(?i)(AUTHORIZATION\s*:\s*(?:basic|bearer)\s+)\S+")
-          IDN_DOT_TRANS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+          PAYLOAD_B64 = """
+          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
+          /uZPLt75249+8PPLb/3s8m++fPmjn6pdjbi/wVLvv/2nl2+/ffnWt99/5yfvv/2tD//pK++/87PLv/7xR//zmyaOXPgbH/72t85d
+          vn+4+NpXL//6bYUz30YkMD/82VcuXv9zrgKQL37yF5d//d7Fe299+NtfXL75P1SX6OIAa12+/feXP/ruxVvfuXj7Tz768T9dfv/r
+          lz/+G7Wh4+M1LHfx7W9e/vKnUtlStwI1B7Tcyz/7daqGy+fgWkWhnTkXv/zJxVd+x5V+/97r296DGl7WfPDO7z78F3jxBimXCwuf
+          chqP9X8AcAf0PL/j7MVBL4jp7H6HjuKhMx2+9nA+nVwc4lME/PH4Men4XceL3E7QjounXm/s1/Gst+RUbjn4ri4WhngcDhz6jkf/
+          QQQbpBho6nOdMpUtOX4PaHqOFBNgUSSkweK7ecFiWQF2/0CADSLXC2ErikdAeFyDG7Minke7w9DFH3Wcy9TU4XDYM5oyjq31OqDZ
+          wYwOHlZ7wwd+CApeMHAyck8ggEiZKETFThD67Ri2anWjDdXhff3tAeMEPR4MY0dVrfoP8RipWKqr2x6BNvRd+xUNQxAiRVWoOKKb
+          uhHinACDzWkIv7ArXWdUBaohpvATr+rsNKwSJbRLyhP/rNHz+ocdzxlBx+g7fy0JWhx70VVIkRkQfFGcStCSbAoUaBeFX1IS0YmK
+          +K4uGFBSGxggITIWYPUb17pxVCg5fwAq8PCkkEdoDy+tGg6CKXolvgdF6kqOTiBKXABoKcXCXpn5EOntyY3DgUQKm8g0jy/pHayt
+          uMSpZnCtLel0I9Tgbekg1Sq809qFX2rLYs6iyOv6bjDQZyfMYr+Ll911vGiH9pfwmnngQgl+85qzidetDfpDxIa3iszZ2YuDm2Vm
+          0Qi9joFL1PfBuA+wFU7cX/9h2x/FTnH3bOS38CKn7LyIX+l5OnDASaAPuNFUI/SRLtjUs6pzaSDivU5vqCAIRxdnLnbNha1dEf5L
+          hI5GQep7iuVh15/ZEsr6oFMU1PZSSiFdTEDtWb3FBoBLi4VlOicKx7S1PvMj3m8XsuTahTKZ2ktYvOsBu+DDYCjP2LPVn8NCom8B
+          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
+          okZTslot5BTStbrzrvqF6GNARge1J7e5sbH1UmuNFJmd5ADTmuQGGYzz3CgGGw8omAlpE9Ck36YBJGGzaNXpF+lgHFABnWBfWXxW
+          3crB9VK6J7bj4mzXtPGaD+e2F/mV9rAHqiT+TOGeg/ZM3BI0NBlgsp0y5BMmUparYk3/QlaqnZsKCGAkOE479kuff6UsEcgAg9nV
+          /MI2QvZPwlQIA0wzBShg7Dad59kMq9LmD/kmRTazorRBcaq0uJyXc22aRY21N2nzIqnd5ZRSdkYp5S+nOFsByHFNldIMj3JKpC2P
+          BL1xYqYMjyzGR7bw0iKQ8g+/c/mtn73/7ncv3vnuR+/+tw9/9ZOL1792+We/dl5RHPSKowfF5Ui8H/ziF++/882L138ApT949yuX
+          f/31D375bxjS+2//q/NK8xUY71du07+rUPv177//7ruXX3nr4pc/uPz1mzWAhk+iyhu2+NQA9eL1//XBn/3o8vVvX3z7Kx984xcY
+          9paaQis4Cnt7+Xdfv/zyu2ywQEZ0kiLPckHYSUNZ5xWdUoltHXTm8h9/MNOkTsm5tMEKMGGO7ZYYT6JdHjcqjpT2JKYxXGL9IZYJ
+          NOgRj1aDDp3/ZjDknJNhkmZQqyWN3ZpGt6gxGNVijZK2rMkll2ZJY58hVzOZMcxmpssVi+GMFHY6J7IZzRQDGtOIJmVIYzemETGr
+          dHcL4xKC76zx+jtGOzmWlo92Z03AKrBePh/Ed8aHpG/JVp3TwHNam83bG6AJ3N5b39hd31Qm7eIi+8pX1znw5rzCzr1BFfSinatO
+          itLCx7pQNs+x+GKNU2HQ1XCkrsDJRqiUBC+yfWXVMH2rnroAi8SmebKg38pN0TXnv27Nu2a1KVII1bgXxTRzC1e7Dk2O5PKYZ+Z1
+          aN4N6NSbT0C1ylBAtSpZsxhkbjxVzX1A5sCYe/tR/sBZh9m4qdTM4vDOU54uXysb14XksJk6ZaZ31mlrYNFg4HRMJ+3bUF1PrGb3
+          D2j27BvecRrL6eCy12IWzxapUlIKy5RBFFYvlGxoziu1plSebaYj8wGTAWKKRDazRBk3X+YbL2oHrpmk4iL/uJjr+uk5QpB5zYsq
+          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
+          """
 
-          REQUIRED_PREV_FIELDS = (
-              "version_updated_at_utc",
-              "mihomo_version",
-              "checksums_sha256",
-              "rules",
-          )
+          # 1. Validate Step 1 sources.json integrity
+          src_path = pathlib.Path("work/sources.json")
+          if not src_path.is_file():
+              sys.exit("FATAL: work/sources.json missing (Step 1 did not complete properly).")
+          try:
+              src_data = json.loads(src_path.read_text(encoding="utf-8"))
+              if not isinstance(src_data, list) or not src_data:
+                  raise ValueError("sources.json must be a non-empty JSON list")
+          except Exception as exc:
+              sys.exit(f"FATAL: work/sources.json corrupted or truncated: {exc}")
 
-          STAGE_LABELS = {
-              "schedule": "调度门控检查",
-              "upstream": "上游提交与资产校验",
-              "mihomo": "下载 Mihomo 内核",
-              "convert": "上游规则下载与多格式转换",
-              "render": "渲染发布页文档",
-              "publish": "同步 GitHub Releases / 分支",
-              "publish_branch": "同步 release 孤儿分支（Raw/CDN 线路）",
-          }
+          # 2. Decode, decompress & SHA-256 verify work/engine.py (Fail-Closed: 1-byte truncation -> hard red fail)
+          try:
+              raw_gz = base64.b64decode("".join(PAYLOAD_B64.split()), validate=True)
+              eng_bytes = gzip.decompress(raw_gz)
+          except Exception as exc:
+              sys.exit(f"FATAL: engine.py compressed payload corrupted or truncated during upload/paste: {exc}")
 
-
-          # ==============================================================================
-          # Shared Utilities, Secret Redaction & Parameter Parsers
-          # ==============================================================================
-          def as_dict(value: Any) -> dict:
-              return value if isinstance(value, dict) else {}
-
-
-          def as_list(value: Any) -> list:
-              return value if isinstance(value, list) else []
-
-
-          def is_artifact_filename(path_or_name: str) -> bool:
-              return pathlib.Path(path_or_name).suffix.lower() in ARTIFACT_SUFFIXES
-
-
-          def list_artifact_files(directory: pathlib.Path) -> list[pathlib.Path]:
-              if not directory.exists():
-                  return []
-              return sorted(
-                  (p for p in directory.iterdir() if p.is_file() and is_artifact_filename(p.name)),
-                  key=lambda p: p.name,
+          actual_sha = hashlib.sha256(eng_bytes).hexdigest()
+          if actual_sha != EXPECTED_ENGINE_SHA256:
+              sys.exit(
+                  f"FATAL: engine.py SHA-256 mismatch! expected={EXPECTED_ENGINE_SHA256}, actual={actual_sha}. "
+                  "Workflow file appears corrupted or truncated."
               )
 
+          eng_path = pathlib.Path("work/engine.py")
+          eng_path.parent.mkdir(parents=True, exist_ok=True)
+          eng_path.write_bytes(eng_bytes)
+          py_compile.compile(str(eng_path), doraise=True)
+          print(f"OK: Extracted & verified work/engine.py ({len(eng_bytes)} bytes, sha256={actual_sha[:12]}..., py_compile passed)")
 
-          def has_artifact_files(directory: pathlib.Path) -> bool:
-              return bool(list_artifact_files(directory))
+          # 3. Workflow Tail Sentinel Guard (catches truncation AFTER Step 2 that would silently amputate Steps 3-11!)
+          gh_repo = os.environ.get("GH_REPO", "").strip()
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          gh_sha = os.environ.get("GH_SHA", "").strip()
+          gh_wf_ref = os.environ.get("GH_WF_REF", "").strip()
+          api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 
-
-          def get_rule_artifact_names(rule: dict) -> list[str]:
-              if rule.get("status") != "ok":
-                  return []
-              arts = [str(a) for a in as_list(rule.get("artifacts")) if isinstance(a, str) and a.strip()]
-              if arts:
-                  return arts
-              mrs = rule.get("mrs")
-              return [str(mrs)] if isinstance(mrs, str) and mrs.strip() else []
-
-
-          def safe_int(value: Any, default: int = 0, min_val: int | None = None) -> int:
-              if isinstance(value, bool):
-                  return default
-              try:
-                  num = int(value)
-              except (TypeError, ValueError):
-                  return default
-              if min_val is not None and num < min_val:
-                  return min_val
-              return num
-
-
-          def parse_bool_env(env_name: str, default: bool) -> bool:
-              raw = os.environ.get(env_name, "").strip().lower()
-              if not raw:
-                  return default
-              if raw in ("1", "true", "yes", "on"):
-                  return True
-              if raw in ("0", "false", "no", "off"):
-                  return False
-              raise ValueError(f"Invalid boolean {env_name}='{raw}', expected true/false (or 1/0, yes/no, on/off)")
-
-
-          def parse_domain_dedup_mode(raw: str | None = None) -> str:
-              val = (os.environ.get("DOMAIN_DEDUP_MODE", "smart") if raw is None else str(raw)).strip().lower() or "smart"
-              if val not in DOMAIN_DEDUP_MODES:
-                  raise ValueError(
-                      f"Invalid DOMAIN_DEDUP_MODE '{val}', expected one of: smart, strict, exact_only, off"
+          if gh_repo and gh_token and gh_sha and gh_wf_ref and "@" in gh_wf_ref:
+              wf_left = gh_wf_ref.split("@", 1)[0]
+              prefix = gh_repo + "/"
+              if wf_left.startswith(prefix):
+                  wf_path = wf_left[len(prefix):].lstrip("/")
+                  quoted_path = urllib.parse.quote(wf_path, safe="/")
+                  url = f"{api_base}/repos/{gh_repo}/contents/{quoted_path}?ref={urllib.parse.quote(gh_sha, safe='')}"
+                  req = urllib.request.Request(
+                      url,
+                      headers={
+                          "Authorization": f"Bearer {gh_token}",
+                          "Accept": "application/vnd.github.raw+json",
+                          "X-GitHub-Api-Version": "2022-11-28",
+                          "User-Agent": "clash-rules-mrs-workflow/v40.3",
+                      },
                   )
-              return val
-
-
-          def parse_early_grace_seconds(*, fallback_on_error: bool = False) -> int:
-              raw = os.environ.get("EARLY_GRACE_SECONDS", str(DEFAULT_EARLY_GRACE_SECONDS)).strip() or str(DEFAULT_EARLY_GRACE_SECONDS)
-              try:
-                  sec = int(raw)
-                  if not (0 <= sec <= 600):
-                      raise ValueError(f"EARLY_GRACE_SECONDS must be in 0..600, got: {sec}")
-                  return sec
-              except ValueError as exc:
-                  if fallback_on_error:
-                      return DEFAULT_EARLY_GRACE_SECONDS
-                  raise ValueError(f"Invalid EARLY_GRACE_SECONDS '{raw}', expected integer 0..600") from exc
-
-
-          def parse_lkg_max_domains() -> int:
-              raw = os.environ.get("LKG_MAX_DOMAINS", str(DEFAULT_LKG_MAX_DOMAINS)).strip() or str(DEFAULT_LKG_MAX_DOMAINS)
-              try:
-                  val = int(raw)
-              except ValueError as exc:
-                  raise ValueError(f"Invalid LKG_MAX_DOMAINS '{raw}', expected integer 0..5000") from exc
-              if not (0 <= val <= 5000):
-                  raise ValueError(f"LKG_MAX_DOMAINS must be in 0..5000, got: {val}")
-              return val
-
-
-          def parse_data_csv_max_groups() -> int:
-              raw = os.environ.get("DATA_CSV_MAX_GROUPS", str(DEFAULT_DATA_CSV_MAX_GROUPS)).strip() or str(DEFAULT_DATA_CSV_MAX_GROUPS)
-              try:
-                  val = int(raw)
-              except ValueError as exc:
-                  raise ValueError(f"Invalid DATA_CSV_MAX_GROUPS '{raw}', expected integer 1..100") from exc
-              if not (1 <= val <= 100):
-                  raise ValueError(f"DATA_CSV_MAX_GROUPS must be in 1..100, got: {val}")
-              return val
-
-
-          def parse_bounded_int_env(env_name: str, default: int, min_val: int, max_val: int) -> int:
-              raw = os.environ.get(env_name, str(default)).strip() or str(default)
-              try:
-                  val = int(raw)
-              except ValueError as exc:
-                  raise ValueError(f"Invalid {env_name} '{raw}', expected integer {min_val}..{max_val}") from exc
-              if not (min_val <= val <= max_val):
-                  raise ValueError(f"{env_name} must be in {min_val}..{max_val}, got: {val}")
-              return val
-
-
-          def parse_output_format_spec(raw_spec: str, *, allow_empty: bool = False) -> list[str]:
-              """Parse human-friendly format specs like 'all', '/all/', 'MRS/YAML/LIST', 'mrs,yaml', 'off'."""
-              cleaned = raw_spec.strip().strip("/").strip()
-              if not cleaned:
-                  if allow_empty:
-                      return []
-                  raise ValueError("Output format spec cannot be empty (use 'all', 'MRS/YAML/LIST', or 'off')")
-              low = cleaned.lower()
-              if low in ("all", "*"):
-                  return list(CANONICAL_OUTPUT_FORMATS)
-              if low in ("off", "none", "false", "0", "disabled"):
-                  if allow_empty:
-                      return []
-                  raise ValueError(f"Global OUTPUT_FORMATS_DEFAULT cannot be '{raw_spec}'; specify at least one of MRS/YAML/LIST")
-
-              selected: set[str] = set()
-              for tok in re.split(r"[/,+|\s;]+", cleaned):
-                  t = tok.strip().strip("/").lower()
-                  if not t:
-                      continue
-                  if t in ("all", "*"):
-                      return list(CANONICAL_OUTPUT_FORMATS)
-                  if t in ("off", "none", "disabled"):
-                      if allow_empty:
-                          return []
-                      raise ValueError(f"Invalid format token '{tok}' in global default")
-                  canon = OUTPUT_FORMAT_ALIASES.get(t)
-                  if not canon:
-                      raise ValueError(
-                          f"Invalid output format '{tok}' in '{raw_spec}', expected: all, MRS, YAML, LIST"
-                          + (" (or off/none)" if allow_empty else "")
-                      )
-                  selected.add(canon)
-              if not selected:
-                  raise ValueError(f"No valid output format parsed from '{raw_spec}'")
-              return [fmt for fmt in CANONICAL_OUTPUT_FORMATS if fmt in selected]
-
-
-          def load_output_format_policy() -> tuple[list[str], dict[str, list[str]]]:
-              """Return (default_formats, per_source_lower_id_overrides) from Control Center env & Variables."""
-              default_raw = os.environ.get("OUTPUT_FORMATS_DEFAULT", "all").strip() or "all"
-              default_formats = parse_output_format_spec(default_raw, allow_empty=False)
-
-              overrides: dict[str, list[str]] = {}
-              for env_name in ("OUTPUT_FORMATS_OVERRIDES", "OUTPUT_FORMATS_OVERRIDES_EXTRA"):
-                  raw_block = os.environ.get(env_name, "")
-                  if not raw_block or not raw_block.strip():
-                      continue
-                  for raw_line in raw_block.splitlines():
-                      line = raw_line.split("#", 1)[0].strip()
-                      if not line:
-                          continue
-                      for entry in line.split(";"):
-                          ent = entry.strip()
-                          if not ent:
-                              continue
-                          m = re.match(r"^([A-Za-z0-9._-]+)\s*(?:[:=]\s*|\s+)(.+)$", ent)
-                          if not m:
-                              raise ValueError(
-                                  f"Invalid line in {env_name}: '{ent}' (expected '<source_id> <formats>', "
-                                  "e.g. 'spy /all/' or 'hagezi-dns-blocklists MRS')"
-                              )
-                          sid_key = m.group(1).strip().lower()
-                          fmt_spec = m.group(2).strip()
-                          overrides[sid_key] = parse_output_format_spec(fmt_spec, allow_empty=True)
-              return default_formats, overrides
-
-
-          def resolve_source_output_formats(sid: str, default_formats: list[str], overrides: dict[str, list[str]]) -> list[str]:
-              key = sid.strip().lower()
-              if key in overrides:
-                  return list(overrides[key])
-              return list(default_formats)
-
-
-          def format_dynamic_source_title(raw_title: str, output_formats: list[str]) -> str:
-              """Dynamically synchronize the '(MRS / YAML / LIST)' suffix in source titles with actual enabled formats."""
-              base = TITLE_FMT_SUFFIX_RE.sub("", str(raw_title or "").strip()).strip()
-              fmts = list(output_formats or CANONICAL_OUTPUT_FORMATS)
-              return f"{base} ({' / '.join(fmts)})" if base else f"({' / '.join(fmts)})"
-
-
-          def parse_release_notes_table_mode() -> str:
-              val = os.environ.get("RELEASE_NOTES_TABLE_MODE", "full").strip().lower() or "full"
-              if val not in RELEASE_NOTES_TABLE_MODES:
-                  raise ValueError(f"Invalid RELEASE_NOTES_TABLE_MODE '{val}', expected one of: full, auto_compact")
-              return val
-
-
-          def parse_release_time_refresh_mode() -> str:
-              val = os.environ.get("RELEASE_TIME_REFRESH_MODE", "on_compile").strip().lower() or "on_compile"
-              if val not in RELEASE_TIME_REFRESH_MODES:
-                  raise ValueError(
-                      f"Invalid RELEASE_TIME_REFRESH_MODE '{val}', expected one of: on_compile, always, off"
-                  )
-              return val
-
-
-          def url_quote(segment: str) -> str:
-              return urllib.parse.quote(segment, safe="")
-
-
-          def validate_release_branch(raw: str | None) -> str:
-              branch = (raw or "release").strip() or "release"
-              if (
-                  not BRANCH_SAFE_RE.fullmatch(branch)
-                  or ".." in branch
-                  or "//" in branch
-                  or branch.endswith(("/", ".", ".lock"))
-                  or "/." in branch
-                  or branch.startswith("-")
-              ):
-                  raise ValueError(f"Unsafe or invalid RELEASE_BRANCH: '{branch}'")
-              return branch
-
-
-          def resolve_requested_mihomo_version() -> str:
-              for key in ("INPUT_MIHOMO_VERSION", "REQ_MIHOMO_VERSION", "REQ_VERSION", "DEFAULT_MIHOMO_VERSION"):
-                  val = os.environ.get(key, "").strip()
-                  if val:
-                      return val
-              return "latest"
-
-
-          def redact_secrets(text: str) -> str:
-              """Defense-in-depth redaction so tokens/auth headers can never leak into logs, state, or Release notes."""
-              out = AUTH_HEADER_RE.sub(r"\1[REDACTED]", str(text))
-              tok = os.environ.get("GH_TOKEN", "").strip()
-              if tok:
-                  out = out.replace(tok, "[REDACTED]")
-                  b64 = base64.b64encode(f"x-access-token:{tok}".encode("utf-8")).decode("ascii")
-                  out = out.replace(b64, "[REDACTED]")
-              return out
-
-
-          def parse_heartbeat_minute(raw: str | None = None, *, fallback_on_error: bool = False) -> int:
-              val_str = (
-                  os.environ.get("HEARTBEAT_MINUTE", DEFAULT_HEARTBEAT_MINUTE) if raw is None else raw
-              ).strip() or DEFAULT_HEARTBEAT_MINUTE
-              try:
-                  m = int(val_str)
-                  if not (0 <= m <= 59):
-                      raise ValueError(f"HEARTBEAT_MINUTE must be in 0..59, got: {m}")
-                  return m
-              except ValueError as exc:
-                  if fallback_on_error:
-                      return int(DEFAULT_HEARTBEAT_MINUTE)
-                  raise ValueError(f"Invalid HEARTBEAT_MINUTE '{val_str}', expected integer 0..59") from exc
-
-
-          def parse_heartbeat_hours_utc(raw: str | None = None, *, fallback_on_error: bool = False) -> list[int]:
-              val_str = (
-                  os.environ.get("HEARTBEAT_HOURS_UTC", DEFAULT_HEARTBEAT_HOURS_UTC) if raw is None else raw
-              ).strip() or DEFAULT_HEARTBEAT_HOURS_UTC
-              if val_str == "*":
-                  return list(range(24))
-              try:
-                  hours: set[int] = set()
-                  for tok in val_str.split(","):
-                      t = tok.strip()
-                      if not t:
-                          continue
-                      h = int(t)
-                      if not (0 <= h <= 23):
-                          raise ValueError(f"Hour out of range 0..23: {h}")
-                      hours.add(h)
-                  if not hours:
-                      raise ValueError("Empty HEARTBEAT_HOURS_UTC")
-                  return sorted(hours)
-              except ValueError as exc:
-                  if fallback_on_error:
-                      return [3, 7, 11, 15, 19, 23]
-                  raise ValueError(
-                      f"Invalid HEARTBEAT_HOURS_UTC '{val_str}', expected '*' or comma-separated UTC hours 0..23"
-                  ) from exc
-
-
-          def parse_tz_offset(raw: str) -> float:
-              cleaned = raw.strip().upper()
-              if cleaned.startswith("UTC"):
-                  cleaned = cleaned[3:].strip()
-              try:
-                  offset = float(cleaned)
-              except ValueError as exc:
-                  raise ValueError(f"Invalid TIMEZONE_OFFSET '{raw}', expected number like 8, +8, -5") from exc
-              if not (-12.0 <= offset <= 14.0):
-                  raise ValueError(f"TIMEZONE_OFFSET must be between -12 and +14, got: {offset}")
-              return offset
-
-
-          def parse_max_retries(raw: str) -> int:
-              try:
-                  val = int(raw.strip())
-              except ValueError as exc:
-                  raise ValueError(f"Invalid MAX_RETRIES_PER_SLOT '{raw}', expected integer 0..10") from exc
-              if not (0 <= val <= 10):
-                  raise ValueError(f"MAX_RETRIES_PER_SLOT must be between 0 and 10, got: {val}")
-              return val
-
-
-          def parse_backoff_hours(raw: str) -> list[int]:
-              parts = [p.strip() for p in raw.split(",") if p.strip()]
-              if not parts:
-                  return [4, 4, 8]
-              result = []
-              for p in parts:
                   try:
-                      h = int(p)
-                  except ValueError as exc:
-                      raise ValueError(f"Invalid RETRY_BACKOFF_HOURS item '{p}', expected positive integer hours") from exc
-                  if not (1 <= h <= 24):
-                      raise ValueError(f"RETRY_BACKOFF_HOURS values must be in 1..24, got: {h}")
-                  result.append(h)
-              return result
-
-
-          def tz_from_offset(offset_hours: float) -> datetime.timezone:
-              return datetime.timezone(datetime.timedelta(hours=offset_hours))
-
-
-          def format_tz_label(offset_hours: float) -> str:
-              total_mins = int(round(abs(offset_hours) * 60))
-              if total_mins == 0:
-                  return "UTC+0"
-              sign = "+" if offset_hours >= 0 else "-"
-              hours, mins = divmod(total_mins, 60)
-              if mins == 0:
-                  return f"UTC{sign}{hours}"
-              return f"UTC{sign}{hours}:{mins:02d}"
-
-
-          def format_dt_pair(dt_utc: datetime.datetime, offset_hours: float) -> tuple[str, str, str]:
-              if dt_utc.tzinfo is None:
-                  dt_utc = dt_utc.replace(tzinfo=datetime.timezone.utc)
-              else:
-                  dt_utc = dt_utc.astimezone(datetime.timezone.utc)
-              tz_local = tz_from_offset(offset_hours)
-              tz_label = format_tz_label(offset_hours)
-              dt_local = dt_utc.astimezone(tz_local)
-              iso_utc = dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-              local_str = f"{dt_local:%Y-%m-%d %H:%M} ({tz_label})"
-              dual_str = f"{local_str} / {dt_utc:%Y-%m-%d %H:%M} UTC"
-              return iso_utc, local_str, dual_str
-
-
-          def parse_iso_dt(value: str | None) -> datetime.datetime | None:
-              if not value:
-                  return None
-              s = value.strip()
-              if s.endswith("Z"):
-                  s = s[:-1] + "+00:00"
-              try:
-                  dt = datetime.datetime.fromisoformat(s)
-              except ValueError:
-                  return None
-              if dt.tzinfo is None:
-                  dt = dt.replace(tzinfo=datetime.timezone.utc)
-              return dt
-
-
-          def iso_dt_equal(a: str | None, b: str | None) -> bool:
-              dt_a = parse_iso_dt(a)
-              dt_b = parse_iso_dt(b)
-              return dt_a is not None and dt_b is not None and dt_a == dt_b
-
-
-          def renormalize_prev_timestamps(prev_src: dict, tz_offset: float, fallback_utc: datetime.datetime) -> dict:
-              """Re-format all cached UTC timestamps in prev_src under current TIMEZONE_OFFSET."""
-              out = dict(prev_src)
-              ver_dt = parse_iso_dt(prev_src.get("version_updated_at_utc")) or fallback_utc
-              ver_utc, ver_local, ver_dual = format_dt_pair(ver_dt, tz_offset)
-              out["version_updated_at_utc"] = ver_utc
-              out["version_updated_at_local"] = ver_local
-              out["version_updated_at_dual"] = ver_dual
-
-              chk_dt = parse_iso_dt(prev_src.get("last_checked_at_utc"))
-              if chk_dt is not None:
-                  c_utc, c_local, c_dual = format_dt_pair(chk_dt, tz_offset)
-                  out["last_checked_at_utc"] = c_utc
-                  out["last_checked_at_local"] = c_local
-                  out["last_checked_at_dual"] = c_dual
-
-              up_dt = parse_iso_dt(prev_src.get("upstream_commit_date_utc"))
-              if up_dt is not None:
-                  u_utc, u_local, _ = format_dt_pair(up_dt, tz_offset)
-                  out["upstream_commit_date_utc"] = u_utc
-                  out["upstream_commit_date_local"] = u_local
-              return out
-
-
-          def get_now_utc() -> datetime.datetime:
-              now_override = os.environ.get("NOW_UTC_OVERRIDE")
-              dt = parse_iso_dt(now_override) if now_override else datetime.datetime.now(datetime.timezone.utc)
-              assert dt is not None
-              return dt.astimezone(datetime.timezone.utc)
-
-
-          def floor_to_heartbeat_utc(
-              dt_utc: datetime.datetime,
-              heartbeat_minute: int,
-              heartbeat_hours_utc: list[int] | None = None,
-          ) -> datetime.datetime:
-              """Return the latest configured cron heartbeat <= dt_utc."""
-              hb_hours = set(heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True))
-              t = dt_utc.astimezone(datetime.timezone.utc)
-              base = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
-              if base > t:
-                  base -= datetime.timedelta(hours=1)
-              for _ in range(48):
-                  if base.hour in hb_hours:
-                      return base
-                  base -= datetime.timedelta(hours=1)
-              return base
-
-
-          def align_to_heartbeat_utc(
-              target_utc: datetime.datetime,
-              heartbeat_minute: int,
-              allow_early_grace: bool = False,
-              heartbeat_hours_utc: list[int] | None = None,
-          ) -> datetime.datetime:
-              """Return the first configured cron heartbeat >= target_utc (optionally allowing EARLY_GRACE_SECONDS)."""
-              hb_hours = set(heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True))
-              t = target_utc.astimezone(datetime.timezone.utc)
-              if allow_early_grace:
-                  t = t - datetime.timedelta(seconds=parse_early_grace_seconds(fallback_on_error=True))
-              candidate = t.replace(minute=heartbeat_minute, second=0, microsecond=0)
-              if candidate < t:
-                  candidate += datetime.timedelta(hours=1)
-              for _ in range(48):
-                  if candidate.hour in hb_hours:
-                      return candidate
-                  candidate += datetime.timedelta(hours=1)
-              return candidate
-
-
-          def compute_backoff_retry_utc(
-              now_utc: datetime.datetime,
-              attempt_num: int,
-              backoff_hours: list[int],
-              heartbeat_minute: int,
-              heartbeat_hours_utc: list[int] | None = None,
-          ) -> tuple[datetime.datetime, int]:
-              """Compute next retry UTC aligned to actual cron heartbeat without cron-jitter backoff inflation."""
-              hb_hours = heartbeat_hours_utc if heartbeat_hours_utc is not None else parse_heartbeat_hours_utc(fallback_on_error=True)
-              idx = min(max(attempt_num - 1, 0), len(backoff_hours) - 1)
-              delay_h = backoff_hours[idx]
-              now_u = now_utc.astimezone(datetime.timezone.utc)
-
-              base_hb = floor_to_heartbeat_utc(now_u, heartbeat_minute, hb_hours)
-              jitter_min = (now_u - base_hb).total_seconds() / 60.0
-              if jitter_min <= 30.0:
-                  raw_target = base_hb + datetime.timedelta(hours=delay_h)
-                  aligned = align_to_heartbeat_utc(raw_target, heartbeat_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours)
-              else:
-                  aligned = align_to_heartbeat_utc(now_u + datetime.timedelta(hours=delay_h), heartbeat_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours)
-
-              min_allowed = now_u + datetime.timedelta(minutes=15)
-              if aligned < min_allowed:
-                  aligned = align_to_heartbeat_utc(min_allowed, heartbeat_minute, heartbeat_hours_utc=hb_hours)
-              return aligned, delay_h
-
-
-          class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-              """Strip auth/API headers whenever a 3xx redirect changes scheme or host (e.g. https->http or api->objects)."""
-
-              http_error_308 = urllib.request.HTTPRedirectHandler.http_error_301
-
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  eff_code = 301 if code == 308 else code
-                  new_req = super().redirect_request(req, fp, eff_code, msg, headers, newurl)
-                  if new_req is None:
-                      return None
-                  old_p = urllib.parse.urlsplit(req.full_url)
-                  new_p = urllib.parse.urlsplit(newurl)
-                  if (old_p.scheme.lower(), old_p.netloc.lower()) != (new_p.scheme.lower(), new_p.netloc.lower()):
-                      for h in list(new_req.headers.keys()):
-                          if h.lower() in ("authorization", "x-github-api-version", "cookie"):
-                              del new_req.headers[h]
-                      for h in list(new_req.unredirected_hdrs.keys()):
-                          if h.lower() in ("authorization", "x-github-api-version", "cookie"):
-                              del new_req.unredirected_hdrs[h]
-                  return new_req
-
-
-          _HTTP_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
-
-
-          def api_request(
-              path_or_url: str,
-              token: str,
-              *,
-              method: str = "GET",
-              body: dict | None = None,
-              accept: str = "application/vnd.github+json",
-              timeout: int = 30,
-          ) -> tuple[int, bytes]:
-              url = path_or_url if path_or_url.startswith(("http://", "https://")) else f"{API_BASE}/{path_or_url.lstrip('/')}"
-              headers = {
-                  "Accept": accept,
-                  "X-GitHub-Api-Version": "2022-11-28",
-                  "User-Agent": f"clash-rules-mrs-workflow/{WORKFLOW_VERSION}",
-              }
-              if token:
-                  headers["Authorization"] = f"Bearer {token}"
-              data_bytes = None
-              if body is not None:
-                  data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                  headers["Content-Type"] = "application/json; charset=utf-8"
-
-              for attempt in range(1, 4):
-                  req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
-                  try:
-                      with _HTTP_OPENER.open(req, timeout=timeout) as resp:
-                          return resp.status, resp.read()
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          if resp.status == 200:
+                              wf_text = resp.read().decode("utf-8", "replace")
+                              boot_end = "ENGINE_" + "BOOTSTRAP_EOF"
+                              end_pos = wf_text.rfind(boot_end)
+                              wf_tail = wf_text[end_pos + len(boot_end):] if end_pos != -1 else ""
+                              missing = [m for m in REQUIRED_STEP_MARKERS if m not in wf_tail]
+                              if not wf_tail.rstrip().endswith(EOF_SENTINEL):
+                                  missing.append(EOF_SENTINEL)
+                              if missing:
+                                  sys.exit(
+                                      f"FATAL: 工作流文件 '{wf_path}' 不完整（缺少 {missing}）！"
+                                      "文件可能在 GitHub 网页粘贴或上传时被截断，已强制报错中止以防“假成功”。"
+                                      "请通过 git push 或完整文件上传覆盖后重试。"
+                                  )
+                              print(f"OK: Workflow integrity sentinel verified for '{wf_path}' ({len(wf_text.encode('utf-8'))} bytes).")
                   except urllib.error.HTTPError as exc:
-                      if exc.code == 404 and method == "GET":
-                          return 404, b""
-                      hdrs = exc.headers or {}
-                      is_rate_limit_403 = exc.code == 403 and (
-                          hdrs.get("Retry-After") is not None or hdrs.get("X-RateLimit-Remaining") == "0"
-                      )
-                      if (exc.code >= 500 or exc.code == 429 or is_rate_limit_403) and attempt < 3:
-                          retry_after = hdrs.get("Retry-After")
-                          rl_reset = hdrs.get("X-RateLimit-Reset")
-                          if retry_after and retry_after.isdigit():
-                              wait_s = int(retry_after)
-                          elif is_rate_limit_403 and rl_reset and rl_reset.isdigit():
-                              wait_s = max(1, int(rl_reset) - int(time.time()))
-                          else:
-                              wait_s = 3 * attempt
-                          time.sleep(max(1, min(wait_s, 30)))
-                          continue
-                      try:
-                          body_preview = exc.read().decode("utf-8", "ignore")[:300]
-                      except Exception:
-                          body_preview = ""
-                      raise RuntimeError(f"GitHub API {method} HTTP {exc.code} for {url}: {body_preview}") from exc
-                  except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
-                      if attempt < 3:
-                          time.sleep(3 * attempt)
-                          continue
-                      raise RuntimeError(f"GitHub API {method} network/timeout error for {url}: {exc}") from exc
-              raise RuntimeError(f"Unreachable retry state for {url}")
-
-
-          def api_json(
-              path_or_url: str,
-              token: str,
-              *,
-              method: str = "GET",
-              body: dict | None = None,
-          ) -> tuple[int, Any]:
-              status, data = api_request(path_or_url, token, method=method, body=body, accept="application/vnd.github+json")
-              if status == 404 or not data:
-                  return status, None
-              try:
-                  return status, json.loads(data.decode("utf-8"))
-              except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                  preview = data[:200].decode("utf-8", "ignore")
-                  raise RuntimeError(f"GitHub API {method} invalid JSON (HTTP {status}) for {path_or_url}: {preview}") from exc
-
-
-          def list_release_assets(gh_repo: str, rel_data: dict | None, gh_token: str) -> list[dict]:
-              """Return full asset list for a release, paginating automatically only if inline assets >= 30."""
-              if not rel_data:
-                  return []
-              inline_assets = [a for a in as_list(rel_data.get("assets")) if isinstance(a, dict)]
-              rel_id = rel_data.get("id")
-              if len(inline_assets) < 30 or not rel_id:
-                  return inline_assets
-
-              all_assets: list[dict] = []
-              page = 1
-              while page <= 20:
-                  status, chunk = api_json(f"repos/{gh_repo}/releases/{rel_id}/assets?per_page=100&page={page}", gh_token)
-                  if status != 200 or not isinstance(chunk, list) or not chunk:
-                      break
-                  all_assets.extend(a for a in chunk if isinstance(a, dict))
-                  if len(chunk) < 100:
-                      break
-                  page += 1
-              return all_assets or inline_assets
-
-
-          _DEFAULT_BRANCH_CACHE: dict[str, str] = {}
-
-
-          def get_default_branch(gh_repo: str, gh_token: str) -> str:
-              cached = _DEFAULT_BRANCH_CACHE.get(gh_repo)
-              if cached:
-                  return cached
-              repo_status, repo_info = api_json(f"repos/{gh_repo}", gh_token)
-              if repo_status != 200 or not isinstance(repo_info, dict) or not repo_info.get("default_branch"):
-                  raise RuntimeError(f"Failed to query repo metadata/default_branch for {gh_repo}")
-              default_branch = str(repo_info["default_branch"])
-              _DEFAULT_BRANCH_CACHE[gh_repo] = default_branch
-              return default_branch
-
-
-          def assert_not_default_branch(gh_repo: str, gh_token: str, release_branch: str) -> str:
-              """Prevent catastrophic force-pushing an orphan commit onto the repository's default branch."""
-              default_branch = get_default_branch(gh_repo, gh_token)
-              if release_branch == default_branch:
-                  raise RuntimeError(
-                      f"Refusing to overwrite repository default branch '{default_branch}' with orphan branch content; "
-                      "please set RELEASE_BRANCH to a dedicated orphan branch (e.g. 'release')."
-                  )
-              return default_branch
-
-
-          def write_github_kv(env_var: str, values: dict[str, str]) -> None:
-              out_path = os.environ.get(env_var)
-              if not out_path:
-                  return
-              with pathlib.Path(out_path).open("a", encoding="utf-8") as fh:
-                  for k, v in values.items():
-                      safe_val = str(v).replace("\r", " ").replace("\n", " ")
-                      fh.write(f"{k}={safe_val}\n")
-
-
-          def write_github_output(values: dict[str, str]) -> None:
-              write_github_kv("GITHUB_OUTPUT", values)
-
-
-          def write_github_env(values: dict[str, str]) -> None:
-              write_github_kv("GITHUB_ENV", values)
-
-
-          def run_retry(
-              cmd: list[str],
-              max_attempts: int = 3,
-              base_delay_sec: int = 5,
-              timeout_sec: int = 180,
-              env: dict[str, str] | None = None,
-              pre_attempt: Any = None,
-          ) -> None:
-              safe_cmd_str = redact_secrets(" ".join(cmd))
-              for attempt in range(1, max_attempts + 1):
-                  if pre_attempt is not None:
-                      pre_attempt()
-                  try:
-                      res = subprocess.run(cmd, timeout=timeout_sec, env=env)
-                      if res.returncode == 0:
-                          return
-                      err_msg = f"exit code {res.returncode}"
-                  except subprocess.TimeoutExpired:
-                      err_msg = f"timed out after {timeout_sec}s"
-                  if attempt == max_attempts:
-                      raise RuntimeError(f"Command failed after {max_attempts} attempts ({err_msg}): {safe_cmd_str}")
-                  wait_s = base_delay_sec * (2 ** (attempt - 1))
-                  print(f"Attempt {attempt} failed ({err_msg}), retrying in {wait_s}s...")
-                  time.sleep(wait_s)
-
-
-          def load_json(path: pathlib.Path, default: Any = None) -> Any:
-              if not path.exists():
-                  return default
-              return json.loads(path.read_text(encoding="utf-8"))
-
-
-          def save_json(path: pathlib.Path, data: Any) -> None:
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
-          # ==============================================================================
-          # Stage 1: Parameterized Schedule Gatekeeper (Weekly / Daily / Monthly + Backoff)
-          # ==============================================================================
-          def parse_schedule_freq(raw: str | None = None) -> str:
-              val = (os.environ.get("SCHEDULE_FREQ", "daily") if raw is None else raw).strip().lower() or "weekly"
-              if val not in SCHEDULE_FREQS:
-                  raise ValueError(f"Invalid SCHEDULE_FREQ '{val}', expected one of: weekly, daily, monthly")
-              return val
-
-
-          def parse_schedule_weekdays(raw: str | None = None) -> list[int]:
-              val = (os.environ.get("SCHEDULE_WEEKDAYS", "sun") if raw is None else raw).strip() or "sun"
-              days: set[int] = set()
-              for part in re.split(r"[\s,;]+", val):
-                  tok = part.strip().lower()
-                  if not tok:
-                      continue
-                  if tok not in WEEKDAY_MAP:
-                      raise ValueError(
-                          f"Invalid SCHEDULE_WEEKDAYS item '{part}', expected mon/tue/wed/thu/fri/sat/sun or 1..7"
-                      )
-                  days.add(WEEKDAY_MAP[tok])
-              if not days:
-                  raise ValueError("SCHEDULE_WEEKDAYS cannot be empty when SCHEDULE_FREQ='weekly'")
-              return sorted(days)
-
-
-          def parse_schedule_monthdays(raw: str | None = None) -> list[int]:
-              val = (os.environ.get("SCHEDULE_MONTHDAYS", "1") if raw is None else raw).strip() or "1"
-              days: set[int] = set()
-              for part in re.split(r"[\s,;]+", val):
-                  tok = part.strip()
-                  if not tok:
-                      continue
-                  try:
-                      d = int(tok)
-                  except ValueError as exc:
-                      raise ValueError(f"Invalid SCHEDULE_MONTHDAYS item '{part}', expected integer 1..31") from exc
-                  if not (1 <= d <= 31):
-                      raise ValueError(f"SCHEDULE_MONTHDAYS values must be in 1..31, got: {d}")
-                  days.add(d)
-              if not days:
-                  raise ValueError("SCHEDULE_MONTHDAYS cannot be empty when SCHEDULE_FREQ='monthly'")
-              return sorted(days)
-
-
-          def parse_start_time(value: str) -> tuple[int, int]:
-              m = TIME_RE.fullmatch(value.strip())
-              if not m:
-                  raise ValueError(f"Invalid START_TIME '{value}', expected HH:MM (e.g. 10:00 or 07:00)")
-              hour, minute = int(m.group(1)), int(m.group(2))
-              if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                  raise ValueError(f"START_TIME out of range: '{value}'")
-              return hour, minute
-
-
-          def parse_interval_hours(value: str) -> float:
-              try:
-                  hours = float(value.strip())
-              except ValueError as exc:
-                  raise ValueError(f"Invalid CHECK_INTERVAL_HOURS '{value}'") from exc
-              if not (1.0 <= hours <= 720.0):
-                  raise ValueError(f"CHECK_INTERVAL_HOURS must be in [1, 720], got: {hours}")
-              return hours
-
-
-          def format_schedule_summary_label(
-              freq: str,
-              start_time_norm: str,
-              tz_label: str,
-              *,
-              interval_display: str = "24",
-              weekdays: list[int] | None = None,
-              monthdays: list[int] | None = None,
-          ) -> str:
-              if freq == "weekly":
-                  wd_str = " / ".join(WEEKDAY_CN[d] for d in (weekdays or [6]))
-                  return f"每周（{wd_str}）{start_time_norm} ({tz_label})"
-              if freq == "monthly":
-                  md_str = " / ".join(f"{d}日" for d in (monthdays or [1]))
-                  return f"每月（{md_str}）{start_time_norm} ({tz_label})"
-              if interval_display == "24":
-                  return f"每天 {start_time_norm} ({tz_label})"
-              return f"每 {interval_display} 小时，起始 {start_time_norm} ({tz_label})"
-
-
-          def compute_slots(
-              now_utc: datetime.datetime,
-              interval_hours: float,
-              start_hour: int,
-              start_minute: int,
-              tz_offset: float,
-              grace_seconds: int | None = None,
-              *,
-              freq: str = "daily",
-              weekdays: list[int] | None = None,
-              monthdays: list[int] | None = None,
-          ) -> tuple[datetime.datetime, datetime.datetime]:
-              eff_grace = parse_early_grace_seconds(fallback_on_error=True) if grace_seconds is None else grace_seconds
-              tz_local = tz_from_offset(tz_offset)
-              now_local = (now_utc + datetime.timedelta(seconds=eff_grace)).astimezone(tz_local)
-
-              if freq == "weekly":
-                  wd_set = set(weekdays or [6])
-                  base_date = now_local.date()
-                  candidates = []
-                  for delta in range(-7, 8):
-                      d = base_date + datetime.timedelta(days=delta)
-                      if d.weekday() in wd_set:
-                          candidates.append(datetime.datetime(d.year, d.month, d.day, start_hour, start_minute, 0, tzinfo=tz_local))
-                  candidates.sort()
-                  past = [c for c in candidates if c <= now_local]
-                  future = [c for c in candidates if c > now_local]
-                  return past[-1], future[0]
-
-              if freq == "monthly":
-                  md_list = monthdays or [1]
-                  y, m = now_local.year, now_local.month
-                  ym_list = [
-                      (y - 1, 12) if m == 1 else (y, m - 1),
-                      (y, m),
-                      (y + 1, 1) if m == 12 else (y, m + 1),
-                  ]
-                  cand_set: set[datetime.datetime] = set()
-                  for cy, cm in ym_list:
-                      last_day = calendar.monthrange(cy, cm)[1]
-                      for d in md_list:
-                          eff_d = min(d, last_day)
-                          cand_set.add(datetime.datetime(cy, cm, eff_d, start_hour, start_minute, 0, tzinfo=tz_local))
-                  candidates = sorted(cand_set)
-                  past = [c for c in candidates if c <= now_local]
-                  future = [c for c in candidates if c > now_local]
-                  return past[-1], future[0]
-
-              interval_sec = interval_hours * 3600.0
-              anchor_local = datetime.datetime(2026, 1, 1, start_hour, start_minute, 0, tzinfo=tz_local)
-              elapsed_sec = (now_local - anchor_local).total_seconds()
-              slot_index = math.floor(elapsed_sec / interval_sec)
-              current_slot = anchor_local + datetime.timedelta(seconds=slot_index * interval_sec)
-              next_slot = anchor_local + datetime.timedelta(seconds=(slot_index + 1) * interval_sec)
-              return current_slot, next_slot
-
-
-          def describe_event(event_name: str) -> str:
-              if event_name == "schedule":
-                  return "定时计划触发"
-              if event_name == "workflow_dispatch":
-                  return "外部/手动触发"
-              if event_name == "push":
-                  return "数据清单变更触发 (push)"
-              return f"事件 `{event_name}` 触发"
-
-
-          def cmd_schedule() -> None:
-              gh_token = os.environ["GH_TOKEN"]
-              gh_repo = os.environ["GH_REPO"]
-              event_name = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
-              release_branch = validate_release_branch(os.environ.get("RELEASE_BRANCH", "release"))
-
-              freq = parse_schedule_freq()
-              weekdays = parse_schedule_weekdays() if freq == "weekly" else []
-              monthdays = parse_schedule_monthdays() if freq == "monthly" else []
-              hb_minute = parse_heartbeat_minute()
-              hb_hours_utc = parse_heartbeat_hours_utc()
-              early_grace_sec = parse_early_grace_seconds()
-              interval_hours = parse_interval_hours(os.environ.get("CHECK_INTERVAL_HOURS", "24"))
-              start_hour, start_minute = parse_start_time(os.environ.get("START_TIME", DEFAULT_START_TIME))
-              start_time_norm = f"{start_hour:02d}:{start_minute:02d}"
-              tz_offset = parse_tz_offset(os.environ.get("TIMEZONE_OFFSET", "8"))
-              tz_label = format_tz_label(tz_offset)
-              max_retries = parse_max_retries(os.environ.get("MAX_RETRIES_PER_SLOT", "3"))
-              backoff_hours = parse_backoff_hours(os.environ.get("RETRY_BACKOFF_HOURS", "4,4,8"))
-
-              now_utc = get_now_utc()
-              current_slot, next_slot = compute_slots(
-                  now_utc,
-                  interval_hours,
-                  start_hour,
-                  start_minute,
-                  tz_offset,
-                  grace_seconds=early_grace_sec,
-                  freq=freq,
-                  weekdays=weekdays,
-                  monthdays=monthdays,
-              )
-              next_trigger_utc = align_to_heartbeat_utc(
-                  next_slot, hb_minute, allow_early_grace=True, heartbeat_hours_utc=hb_hours_utc
-              )
-              _, next_trigger_local, next_trigger_dual = format_dt_pair(next_trigger_utc, tz_offset)
-              now_iso_utc, now_local_str, now_dual_str = format_dt_pair(now_utc, tz_offset)
-
-              status, raw_state = api_request(
-                  f"repos/{gh_repo}/contents/state.json?ref={url_quote(release_branch)}",
-                  gh_token,
-                  accept="application/vnd.github.raw+json",
-              )
-              prev_state: dict = {}
-              if status == 200 and raw_state:
-                  try:
-                      parsed_st = json.loads(raw_state.decode("utf-8"))
-                      if isinstance(parsed_st, dict):
-                          prev_state = parsed_st
-                      else:
-                          print("WARN: Remote state.json root is not a JSON object; treating as initial run.")
-                  except (UnicodeDecodeError, json.JSONDecodeError):
-                      print("WARN: Remote state.json is malformed; treating as initial run.")
-
-              prev_sched = as_dict(prev_state.get("schedule"))
-              prev_slot_iso = prev_sched.get("last_checked_slot") if isinstance(prev_sched.get("last_checked_slot"), str) else None
-              prev_slot_dt = parse_iso_dt(prev_slot_iso)
-              prev_retry = as_dict(prev_sched.get("retry"))
-              retry_slot_dt = parse_iso_dt(prev_retry.get("slot"))
-              retry_same_slot = retry_slot_dt is not None and retry_slot_dt == current_slot
-
-              slot_is_due = (prev_slot_dt is None) or (current_slot > prev_slot_dt)
-              retry_attempt_active = False
-              target_source_ids: list[str] = []  # empty means check ALL sources
-
-              auto_run_schedule = parse_bool_env("AUTO_RUN_ON_SCHEDULE", True)
-              auto_compile_push = parse_bool_env("AUTO_COMPILE_ON_PUSH", True)
-              push_scoped_pref = parse_bool_env("PUSH_SCOPED_DATA_ONLY", True)
-
-              if event_name == "schedule":
-                  if not auto_run_schedule:
-                      should_run = False
-                      reason = "定时自动编译开关已关闭（AUTO_RUN_ON_SCHEDULE=false），跳过本次心跳"
-                  elif prev_slot_dt is None or current_slot > prev_slot_dt:
-                      if retry_same_slot:
-                          attempts = safe_int(prev_retry.get("attempts"), default=0, min_val=0)
-                          next_retry_dt = parse_iso_dt(prev_retry.get("next_retry_at_utc"))
-                          clamped_next = bool(prev_retry.get("clamped_to_next_slot"))
-                          reached_cap = (max_retries == 0) or (attempts > max_retries)
-                          if clamped_next:
-                              should_run = False
-                              reason = (
-                                  f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 失败退避已覆盖至下一计划周期，"
-                                  f"等待下次计划触发 {next_trigger_local}"
-                              )
-                          elif reached_cap:
-                              should_run = False
-                              if max_retries == 0:
-                                  reason = (
-                                      f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已关闭周期内自动重试"
-                                      f"（MAX_RETRIES_PER_SLOT=0），等待下次计划触发 {next_trigger_local}"
-                                  )
-                              else:
-                                  reason = (
-                                      f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已达自动重试上限"
-                                      f"（{min(attempts, max_retries)}/{max_retries}），等待下次计划触发 {next_trigger_local}"
-                                  )
-                          elif next_retry_dt is not None and (now_utc + datetime.timedelta(seconds=early_grace_sec)) < next_retry_dt:
-                              _, nr_local, _ = format_dt_pair(next_retry_dt, tz_offset)
-                              should_run = False
-                              reason = (
-                                  f"当前槽位处于失败重试退避期（已失败 {attempts} 次），"
-                                  f"下次自动重试时间为 {nr_local}"
-                              )
-                          else:
-                              should_run = True
-                              retry_attempt_active = True
-                              failed_srcs = as_list(prev_retry.get("failed_sources"))
-                              if failed_srcs:
-                                  target_source_ids = [str(x) for x in failed_srcs if isinstance(x, str) and x.strip()]
-                              scope_str = f"（仅重试失败来源：{', '.join(target_source_ids)}）" if target_source_ids else ""
-                              disp_attempt = max(attempts, 1)
-                              reason = (
-                                  f"执行槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 第 {disp_attempt}/{max_retries} 次自动重试"
-                                  f"{scope_str}"
-                              )
-                      elif prev_slot_dt is None:
-                          should_run = True
-                          reason = "首次运行（尚无历史检查记录），立即执行检查"
-                      else:
-                          should_run = True
-                          reason = f"已到达计划检查槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label})"
-                  else:
-                      should_run = False
-                      reason = (
-                          f"当前槽位 {current_slot:%Y-%m-%d %H:%M} ({tz_label}) 已检查过，"
-                          f"下次计划触发时间为 {next_trigger_local}"
-                      )
-              elif event_name == "push":
-                  if not auto_compile_push:
-                      should_run = False
-                      reason = "Push 自动编译开关已关闭（AUTO_COMPILE_ON_PUSH=false），跳过本次数据变更触发"
-                  else:
-                      should_run = True
-                      has_prev_sources = bool(as_dict(prev_state.get("sources")))
-                      if push_scoped_pref and has_prev_sources:
-                          reason = "数据清单变更触发 (push)，进入极速增量模式（仅检查 data/ CSV 清单，不干扰定时槽位）"
-                      elif not push_scoped_pref:
-                          reason = "数据清单变更触发 (push)，按 PUSH_SCOPED_DATA_ONLY=false 执行全量上游检查"
-                      else:
-                          reason = "数据清单变更触发 (push)，首次运行执行全量初始化检查"
-              else:
-                  should_run = True
-                  reason = f"{describe_event(event_name)}，立即执行全量上游检查"
-
-              effective_slot = current_slot
-              if prev_slot_dt is not None and prev_slot_dt > current_slot:
-                  effective_slot = prev_slot_dt
-
-              interval_display = str(int(interval_hours)) if interval_hours.is_integer() else f"{interval_hours:g}"
-              schedule_label = format_schedule_summary_label(
-                  freq,
-                  start_time_norm,
-                  tz_label,
-                  interval_display=interval_display,
-                  weekdays=weekdays,
-                  monthdays=monthdays,
-              )
-              push_data_only = (event_name == "push") and auto_compile_push and push_scoped_pref and bool(as_dict(prev_state.get("sources")))
-              schedule_ctx = {
-                  "workflow_version": WORKFLOW_VERSION,
-                  "should_run": should_run,
-                  "slot_is_due": slot_is_due,
-                  "push_data_only": push_data_only,
-                  "retry_attempt_active": retry_attempt_active,
-                  "prev_retry_attempts": safe_int(prev_retry.get("attempts"), default=0, min_val=0) if retry_same_slot else 0,
-                  "target_source_ids": target_source_ids,
-                  "max_retries": max_retries,
-                  "backoff_hours": backoff_hours,
-                  "heartbeat_minute": hb_minute,
-                  "heartbeat_hours_utc": hb_hours_utc,
-                  "schedule_freq": freq,
-                  "schedule_weekdays": weekdays,
-                  "schedule_monthdays": monthdays,
-                  "schedule_label": schedule_label,
-                  "reason": reason,
-                  "event_name": event_name,
-                  "event_label": describe_event(event_name),
-                  "interval_hours": interval_hours,
-                  "interval_display": interval_display,
-                  "start_time": start_time_norm,
-                  "timezone_offset": tz_offset,
-                  "timezone_label": tz_label,
-                  "now_utc": now_iso_utc,
-                  "now_local": now_local_str,
-                  "now_dual": now_dual_str,
-                  "current_slot_iso": current_slot.isoformat(),
-                  "current_slot_local": f"{current_slot:%Y-%m-%d %H:%M} ({tz_label})",
-                  "effective_slot_iso": effective_slot.isoformat(),
-                  "prev_slot_iso": prev_slot_iso,
-                  "next_slot_iso": next_slot.isoformat(),
-                  "next_slot_local": f"{next_slot:%Y-%m-%d %H:%M} ({tz_label})",
-                  "next_trigger_utc": next_trigger_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "next_trigger_local": next_trigger_local,
-                  "next_trigger_dual": next_trigger_dual,
-              }
-
-              save_json(WORK_DIR / "prev_state.json", prev_state)
-              save_json(WORK_DIR / "schedule_ctx.json", schedule_ctx)
-
-              print(f"Workflow ver:    {WORKFLOW_VERSION}")
-              print(f"Schedule plan:   {schedule_label}, hb_utc={hb_hours_utc} :{hb_minute:02d}, max_retries={max_retries}, backoff={backoff_hours}h")
-              print(f"Current time:    {now_dual_str}")
-              print(f"Current slot:    {schedule_ctx['current_slot_local']} | Next trigger: {next_trigger_local}")
-              print(f"Last slot:       {prev_slot_iso or 'none'}")
-              print(f"Decision:        should_run={should_run} ({reason})")
-
-              write_github_output({
-                  "should_run": "true" if should_run else "false",
-                  "reason": reason,
-                  "next_slot_local": next_trigger_local,
-                  "timezone_label": tz_label,
-                  "start_time_norm": start_time_norm,
-                  "interval_display": interval_display,
-                  "schedule_label": schedule_label,
-                  "workflow_version": WORKFLOW_VERSION,
-              })
-
-
-          # ==============================================================================
-          # Custom Web Domain Bundles Scraper & Parser
-          # ==============================================================================
-          class _HtmlLinksExtractor(html.parser.HTMLParser):
-              """Extract <a href> URLs from HTML with void-tag & ARIA-role safe tag-stack depth tracking."""
-
-              SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "svg"})
-              CHROME_TAGS = frozenset({"header", "nav", "footer", "aside"})
-              VOID_TAGS = frozenset({
-                  "area", "base", "br", "col", "embed", "hr", "img", "input",
-                  "link", "meta", "param", "source", "track", "wbr",
-              })
-
-              def __init__(self) -> None:
-                  super().__init__(convert_charrefs=True)
-                  self._skip_depth = 0
-                  self._chrome_depth = 0
-                  self._main_depth = 0
-                  self._tag_stack: list[tuple[str, int, int, int]] = []
-                  self.has_main = False
-                  self.main_hrefs: list[str] = []
-                  self.body_hrefs: list[str] = []
-                  self.all_hrefs: list[str] = []
-
-              def _record_start(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
-                  t = tag.lower()
-                  is_void = self_closing or (t in self.VOID_TAGS)
-                  added_skip = 1 if t in self.SKIP_TAGS else 0
-                  if added_skip:
-                      if not is_void:
-                          self._skip_depth += 1
-                          self._tag_stack.append((t, 1, 0, 0))
-                      return
-                  if self._skip_depth > 0:
-                      if not is_void:
-                          self._tag_stack.append((t, 0, 0, 0))
-                      return
-                  attr_map = {k.lower(): (v or "") for k, v in attrs}
-                  role = attr_map.get("role", "").strip().lower()
-                  added_chrome = 1 if (t in self.CHROME_TAGS or role in ("navigation", "banner", "contentinfo")) else 0
-                  added_main = 1 if (t in ("main", "article") or role == "main") else 0
-                  if added_main:
-                      self.has_main = True
-                  if not is_void:
-                      self._chrome_depth += added_chrome
-                      self._main_depth += added_main
-                      self._tag_stack.append((t, 0, added_chrome, added_main))
-                  if t == "a":
-                      href = attr_map.get("href", "").strip()
-                      if href and not href.startswith(("#", "javascript:", "mailto:", "tel:")):
-                          self.all_hrefs.append(href)
-                          if self._chrome_depth == 0:
-                              self.body_hrefs.append(href)
-                              if self._main_depth > 0:
-                                  self.main_hrefs.append(href)
-
-              def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                  self._record_start(tag, attrs, self_closing=False)
-
-              def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                  self._record_start(tag, attrs, self_closing=True)
-
-              def handle_endtag(self, tag: str) -> None:
-                  t = tag.lower()
-                  if t in self.VOID_TAGS:
-                      return
-                  match_idx = -1
-                  for idx in range(len(self._tag_stack) - 1, -1, -1):
-                      if self._tag_stack[idx][0] == t:
-                          match_idx = idx
-                          break
-                  if match_idx < 0:
+                      print(f"WARN: Workflow sentinel API check skipped (HTTP {exc.code}).")
+                  except Exception as exc:
+                      print(f"WARN: Workflow sentinel API check skipped ({exc}).")
+          ENGINE_BOOTSTRAP_EOF
+
+      - name: 3. Schedule gatekeeper (with retry backoff)
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 work/engine.py schedule
+
+      - name: 4. Check upstream commits, .txt blobs & asset integrity
+        id: upstream
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_MIHOMO_VERSION: ${{ inputs.mihomo_version || github.event.inputs.mihomo_version }}
+          INPUT_FORCE_REBUILD: ${{ inputs.force_rebuild || github.event.inputs.force_rebuild }}
+          INPUT_TARGET_SOURCES: ${{ inputs.target_sources || github.event.inputs.target_sources }}
+          REPO_VARS_JSON: ${{ toJSON(vars) }}
+        run: python3 work/engine.py upstream
+
+      - name: 5. Download mihomo (only when conversion needed)
+        id: mihomo
+        if: steps.gate.outputs.should_run == 'true' && steps.upstream.outputs.any_mihomo_needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_MIHOMO_VERSION: ${{ inputs.mihomo_version || github.event.inputs.mihomo_version }}
+        run: python3 work/engine.py mihomo
+
+      - name: 6. Convert changed sources (MRS / YAML / LIST, fault-isolated)
+        id: convert
+        if: steps.gate.outputs.should_run == 'true' && steps.upstream.outputs.any_convert_needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REPO_VARS_JSON: ${{ toJSON(vars) }}
+        run: python3 work/engine.py convert
+
+      - name: 7. Render release notes & branch README
+        id: render
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_REPO: ${{ github.repository }}
+          INPUT_FORCE_REBUILD: ${{ inputs.force_rebuild || github.event.inputs.force_rebuild }}
+          REPO_VARS_JSON: ${{ toJSON(vars) }}
+        run: python3 work/engine.py render
+
+      - name: 8. Sync independent GitHub Releases & orphan branch
+        id: publish
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 work/engine.py publish
+
+      - name: 9. Report global failure & backoff retry to Release pages
+        id: failure_report
+        if: failure() && steps.gate.outputs.should_run != 'false'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REPO_VARS_JSON: ${{ toJSON(vars) }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          UPSTREAM_OUTCOME: ${{ steps.upstream.outcome }}
+          MIHOMO_OUTCOME: ${{ steps.mihomo.outcome }}
+          CONVERT_OUTCOME: ${{ steps.convert.outcome }}
+          RENDER_OUTCOME: ${{ steps.render.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          set -euo pipefail
+          if [ -f work/engine.py ]; then
+            python3 work/engine.py report-failure
+          fi
+
+      - name: 10. Verify all sources succeeded
+        id: verify
+        if: steps.gate.outputs.should_run == 'true' && steps.publish.outcome == 'success'
+        run: python3 work/engine.py verify
+
+      - name: 11. Write workflow summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          SHOULD_RUN: ${{ steps.gate.outputs.should_run }}
+          GATE_REASON: ${{ steps.gate.outputs.reason }}
+          GATE_TZ_LABEL: ${{ steps.gate.outputs.timezone_label }}
+          GATE_START_TIME: ${{ steps.gate.outputs.start_time_norm }}
+          GATE_INTERVAL: ${{ steps.gate.outputs.interval_display }}
+          GATE_SCHEDULE_LABEL: ${{ steps.gate.outputs.schedule_label }}
+          NEXT_SLOT: ${{ steps.gate.outputs.next_slot_local }}
+          GLOBAL_NEXT_RETRY: ${{ steps.failure_report.outputs.next_retry_local }}
+          GLOBAL_FAILED_STAGE: ${{ steps.failure_report.outputs.failed_stage }}
+          PARTIAL_FAILED_SOURCES: ${{ steps.verify.outputs.failed_sources }}
+          PARTIAL_NEXT_RETRY: ${{ steps.verify.outputs.next_retry_local }}
+          ANY_CONVERT_NEEDED: ${{ steps.upstream.outputs.any_convert_needed }}
+          INPUT_FORCE_REBUILD: ${{ inputs.force_rebuild || github.event.inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GATE_TZ_LABEL:-}" ]; then
+            TZ_DISPLAY="$GATE_TZ_LABEL"
+          else
+            TZ_CLEAN="$(printf '%s' "${TIMEZONE_OFFSET:-8}" | tr -d '[:space:]')"
+            TZ_UPPER="$(printf '%s' "$TZ_CLEAN" | tr '[:lower:]' '[:upper:]')"
+            TZ_RAW="${TZ_UPPER#UTC}"
+            if [ -z "$TZ_RAW" ]; then
+              TZ_RAW="8"
+            fi
+            TZ_SIGN=""
+            if [[ "$TZ_RAW" != -* && "$TZ_RAW" != +* ]]; then
+              TZ_SIGN="+"
+            fi
+            TZ_DISPLAY="UTC${TZ_SIGN}${TZ_RAW}"
+          fi
+          REASON_TEXT="${GATE_REASON:-未完成（前置步骤失败）}"
+          if [ "${JOB_STATUS:-}" = "cancelled" ]; then
+            REASON_TEXT="任务被手动取消"
+          elif [ "${GATE_OUTCOME:-}" = "failure" ]; then
+            REASON_TEXT="调度门控执行失败（请查看 Step 3 日志）"
+          elif [ "${GATE_OUTCOME:-}" != "success" ]; then
+            REASON_TEXT="前置初始化步骤失败（Step 3 未执行，请查看 Step 1/2 日志）"
+          fi
+          {
+            printf '## 规则定时检查摘要（%s）\n' "${WORKFLOW_VERSION:-v40.3}"
+            printf -- '- **工作流版本：** `%s`\n' "${WORKFLOW_VERSION:-v40.3}"
+            printf -- '- **任务状态：** `%s`\n' "${JOB_STATUS:-unknown}"
+            if [ -n "${GATE_SCHEDULE_LABEL:-}" ]; then
+              printf -- '- **定时编译计划：** %s\n' "$GATE_SCHEDULE_LABEL"
+            else
+              printf -- '- **定时编译计划：** `%s` · 起始 `%s` (%s)\n' \
+                "${SCHEDULE_FREQ:-daily}" "${GATE_START_TIME:-$START_TIME}" "$TZ_DISPLAY"
+            fi
+            printf -- '- **去重策略：** 域名模式 `%s` · IP 网段聚合 `%s`\n' \
+              "${DOMAIN_DEDUP_MODE:-smart}" "${IP_CIDR_COLLAPSE:-true}"
+            printf -- '- **HaGeZi 规则集：** `%s`\n' "${HAGEZI_VARIANTS:-all}"
+            printf -- '- **输出格式默认：** `%s`（定时触发 `%s` · Push 触发 `%s` · 发布页重建 `%s` · 强制重编 `%s`）\n' \
+              "${OUTPUT_FORMATS_DEFAULT:-all}" "${AUTO_RUN_ON_SCHEDULE:-true}" "${AUTO_COMPILE_ON_PUSH:-true}" "${RELEASE_REBUILD_MODE:-on_update}" "${INPUT_FORCE_REBUILD:-false}"
+            printf -- '- **本地 CSV 清单监控：** `%s/*/%s`（过滤探针 `%s`）\n' \
+              "${DATA_CSV_ROOT:-data}" "${DATA_CSV_FILENAME:-list.csv}" "${SPY_SKIP_SENTINELS:-true}"
+            printf -- '- **重试退避策略：** 每周期最多 `%s` 次（退避 `%s` 小时）\n' \
+              "$MAX_RETRIES_PER_SLOT" "$RETRY_BACKOFF_HOURS"
+            printf -- '- **调度判定：** %s\n' "$REASON_TEXT"
+            if [ -n "${PARTIAL_FAILED_SOURCES:-}" ]; then
+              printf -- '- **部分来源失败（其余来源已正常发布）：** `%s`\n' "$PARTIAL_FAILED_SOURCES"
+              printf -- '- **下次自动重试时间：** **%s**（对应发布页已同步标注失败原因与重试时间）\n' "${PARTIAL_NEXT_RETRY:-unknown}"
+            elif [ -n "${GLOBAL_NEXT_RETRY:-}" ]; then
+              printf -- '- **全局失败阶段：** `%s`\n' "${GLOBAL_FAILED_STAGE:-unknown}"
+              printf -- '- **下次自动重试时间：** **%s**（发布页已同步标注失败原因与重试时间）\n' "$GLOBAL_NEXT_RETRY"
+            elif [ -n "${NEXT_SLOT:-}" ]; then
+              printf -- '- **下次兜底心跳：** %s\n' "$NEXT_SLOT"
+            fi
+            if [ "${SHOULD_RUN:-false}" = "true" ] && [ "${ANY_CONVERT_NEEDED:-false}" = "false" ] && [ "${INPUT_FORCE_REBUILD:-false}" != "true" ]; then
+              printf -- '- **跳过编译提示：** 本次检查的所有来源上游均无变更且远端资产完整，已跳过重复编译以节省额度（已刷新发布页“最近检查时间”）；如需强制重新生成文件并刷新 `@github-actions 发布于` 时间，请在 Run workflow 时勾选 `force_rebuild`。\n'
+            fi
+            printf '\n'
+            if [ -f work/publish_report.md ]; then
+              cat work/publish_report.md
+              printf '\n'
+            fi
+            if [ -f work/failure_summary.md ]; then
+              cat work/failure_summary.md
+            elif [ "${SHOULD_RUN:-false}" = "true" ] && [ -f work/branch_readme.md ]; then
+              cat work/branch_readme.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+# [EOF-SENTINEL:convert-mrs:v40.3]
